@@ -77,43 +77,51 @@ enum InlineSymbols {
         cache: Cache? = nil
     ) {
         let length = text.length
-        let string = text.string as NSString
+        let string = NSString(string: text.string)
         var groups: [Int: [Symbol]] = [:]
         for symbol in symbols where !symbol.name.isEmpty {
             let offset = max(0, min(symbol.at ?? length, length))
             groups[offset, default: []].append(symbol)
         }
+        let original = NSAttributedString(attributedString: text)
         // From the end, so the offsets still to insert at stay valid.
         for offset in groups.keys.sorted(by: >) {
+            // From the text as given: a later group's spacing (kern on the
+            // character before it) is not this one's letter spacing.
             let attributes: [NSAttributedString.Key: Any] = length == 0
                 ? baseAttributes
-                : text.attributes(at: offset > 0 ? offset - 1 : 0, effectiveRange: nil)
+                : original.attributes(at: offset > 0 ? offset - 1 : 0, effectiveRange: nil)
             let fontSize = ((attributes[.font] as? UIFont) ?? UIFont.systemFont(ofSize: 17)).pointSize
-            let drawn = groups[offset]!.compactMap { symbol -> (Symbol, NSTextAttachment)? in
-                attachment(for: symbol, attributes: attributes, defaultColor: defaultColor, cache: cache).map { (symbol, $0) }
-            }
-            guard !drawn.isEmpty else { continue }
+            let symbolsHere = groups[offset]!
             let touchesBefore = offset > 0 && !isBreakable(string.character(at: offset - 1))
             let touchesAfter = offset < length && !isBreakable(string.character(at: offset))
             let baseKern = (attributes[.kern] as? CGFloat) ?? 0
-            let joiner = NSAttributedString(string: wordJoiner, attributes: attributes)
-            let group = NSMutableAttributedString()
-            if touchesBefore { group.append(joiner) }
-            for (i, (symbol, attachment)) in drawn.enumerated() {
-                var attrs = attributes
-                attrs[.attachment] = attachment
-                // The attachment is not text: no decoration under it.
-                attrs[.underlineStyle] = nil
-                attrs[.strikethroughStyle] = nil
-                // Kern is space after a glyph: the symbol's right spacing,
-                // plus the next symbol's left spacing.
+            // The space after each symbol: its right spacing (plus the next
+            // symbol's left spacing), and the letter spacing. TextKit ignores
+            // kern on an attachment (and on the joiner after it), so the
+            // attachment's image carries it as transparent padding.
+            let drawn = symbolsHere.enumerated().compactMap { i, symbol -> (Symbol, NSTextAttachment)? in
                 var after: CGFloat = 0
-                if i + 1 < drawn.count {
-                    after = (symbol.spacing + drawn[i + 1].0.spacing) * fontSize
+                if i + 1 < symbolsHere.count {
+                    after = (symbol.spacing + symbolsHere[i + 1].spacing) * fontSize
                 } else if touchesAfter {
                     after = symbol.spacing * fontSize
                 }
-                if after != 0 { attrs[.kern] = baseKern + after }
+                return attachment(for: symbol, attributes: attributes, defaultColor: defaultColor, trailing: max(0, after + baseKern), cache: cache)
+                    .map { (symbol, $0) }
+            }
+            guard !drawn.isEmpty else { continue }
+            let joiner = NSAttributedString(string: wordJoiner, attributes: attributes)
+            let group = NSMutableAttributedString()
+            if touchesBefore { group.append(joiner) }
+            for (i, (_, attachment)) in drawn.enumerated() {
+                var attrs = attributes
+                attrs[.attachment] = attachment
+                // The attachment is not text: no decoration under it, and its
+                // spacing is in its image.
+                attrs[.underlineStyle] = nil
+                attrs[.strikethroughStyle] = nil
+                attrs[.kern] = nil
                 if i > 0 { group.append(joiner) }
                 group.append(NSAttributedString(string: "\u{FFFC}", attributes: attrs))
             }
@@ -141,19 +149,33 @@ enum InlineSymbols {
         for symbol: Symbol,
         attributes: [NSAttributedString.Key: Any],
         defaultColor: UIColor,
+        trailing: CGFloat = 0,
         cache: Cache? = nil
     ) -> NSTextAttachment? {
         let font = (attributes[.font] as? UIFont) ?? UIFont.systemFont(ofSize: 17)
         let color = symbol.color ?? (attributes[.foregroundColor] as? UIColor) ?? defaultColor
         let weight = symbol.weight ?? font.inlineSymbolWeight
         let pointSize = max(0.5, font.pointSize * max(0, symbol.scale))
-        let key = "\(symbol.name)|\(pointSize)|\(weight.rawValue)|\(font.capHeight)|\(color.inlineSymbolKey)"
+        let key = "\(symbol.name)|\(pointSize)|\(weight.rawValue)|\(font.capHeight)|\(color.inlineSymbolKey)|\(trailing)"
         func make() -> NSTextAttachment? {
             let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
             guard let image = UIImage(systemName: symbol.name, withConfiguration: config) else { return nil }
             let attachment = NSTextAttachment()
-            attachment.image = image.withTintColor(color, renderingMode: .alwaysOriginal)
-            attachment.bounds = centredBounds(imageSize: image.size, capHeight: font.capHeight)
+            let tinted = image.withTintColor(color, renderingMode: .alwaysOriginal)
+            var bounds = centredBounds(imageSize: image.size, capHeight: font.capHeight)
+            if trailing > 0.01 {
+                // The symbol on the left of a wider, transparent image.
+                let format = UIGraphicsImageRendererFormat.preferred()
+                format.opaque = false
+                let size = CGSize(width: image.size.width + trailing, height: image.size.height)
+                attachment.image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                    tinted.draw(in: CGRect(origin: .zero, size: image.size))
+                }
+                bounds.size.width = size.width
+            } else {
+                attachment.image = tinted
+            }
+            attachment.bounds = bounds
             return attachment
         }
         if let cache { return cache.attachment(for: key, make: make) }

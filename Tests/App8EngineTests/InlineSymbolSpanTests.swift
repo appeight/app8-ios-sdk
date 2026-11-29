@@ -88,9 +88,15 @@ final class InlineSymbolSpanTests: XCTestCase {
     func testSymbolsAtOneOffsetKeepTheirOrder() {
         let s = inserted("Hi", [.init(name: "star.fill"), .init(name: "heart.fill"), .init(name: "checkmark")])
         XCTAssertEqual(shape(s), "Hi+◆+◆+◆")
-        let images = (0..<s.length).compactMap { (s.attribute(.attachment, at: $0, effectiveRange: nil) as? NSTextAttachment)?.image }
+        let bounds = (0..<s.length).compactMap { (s.attribute(.attachment, at: $0, effectiveRange: nil) as? NSTextAttachment)?.bounds.size }
         let expected = ["star.fill", "heart.fill", "checkmark"].map { UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular))!.size }
-        XCTAssertEqual(images.map(\.size), expected)
+        // Between two symbols: 0.25 + 0.25 em of padding after the first one.
+        let padding: [CGFloat] = [10, 10, 0]
+        XCTAssertEqual(bounds.count, 3)
+        for i in 0..<min(3, bounds.count) {
+            XCTAssertEqual(bounds[i].height, expected[i].height, accuracy: 0.01)
+            XCTAssertEqual(bounds[i].width, expected[i].width + padding[i], accuracy: 0.01)
+        }
     }
 
     func testEmptyAndUnknownSymbolsDrawNothing() {
@@ -126,9 +132,11 @@ final class InlineSymbolSpanTests: XCTestCase {
         let attachments = (0..<s.length).compactMap { s.attribute(.attachment, at: $0, effectiveRange: nil) as? NSTextAttachment }
         XCTAssertEqual(attachments.count, 3)
         func size(_ w: UIImage.SymbolWeight) -> CGSize { UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: w))!.size }
-        XCTAssertEqual(attachments[0].bounds.size, size(.ultraLight), "override weight")
-        XCTAssertEqual(attachments[1].bounds.size, size(.regular), "after the regular 'A'")
-        XCTAssertEqual(attachments[2].bounds.size, size(.bold), "after the bold 'b'")
+        // Symbols that touch a letter on the right carry 0.25 em (5 pt) of padding.
+        func unpadded(_ a: NSTextAttachment, _ padding: CGFloat) -> CGSize { CGSize(width: a.bounds.width - padding, height: a.bounds.height) }
+        XCTAssertEqual(unpadded(attachments[0], 5), size(.ultraLight), "override weight")
+        XCTAssertEqual(unpadded(attachments[1], 5), size(.regular), "after the regular 'A'")
+        XCTAssertEqual(unpadded(attachments[2], 0), size(.bold), "after the bold 'b'")
         XCTAssertEqual(UIFont.systemFont(ofSize: 20, weight: .semibold).inlineSymbolWeight, .semibold)
     }
 
@@ -137,37 +145,66 @@ final class InlineSymbolSpanTests: XCTestCase {
         (s.attribute(.kern, at: i, effectiveRange: nil) as? CGFloat) ?? 0
     }
 
+    /// The space after the attachment at `i`: TextKit ignores kern on an
+    /// attachment, so it is transparent padding right of the symbol image.
+    private func trailing(_ s: NSAttributedString, _ i: Int, symbol: String = "checkmark", pointSize: CGFloat = 20) -> CGFloat {
+        guard let a = s.attribute(.attachment, at: i, effectiveRange: nil) as? NSTextAttachment else { return .nan }
+        return a.bounds.width - UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize))!.size.width
+    }
+
     func testSpacingGoesOnTheSidesThatTouchAWord() {
         // "Added" + ⁠ + ◆: 0.25 em after the "d", none after the symbol at the end.
         let end = inserted("Added", [.init(name: "checkmark")])
         XCTAssertEqual(kern(end, 4), 5, accuracy: 0.001, "0.25 em of 20 pt before the symbol")
-        XCTAssertEqual(kern(end, 6), 0, "nothing after the symbol at the end of the text")
+        XCTAssertEqual(trailing(end, 6), 0, accuracy: 0.01, "nothing after the symbol at the end of the text")
         // "Ad" ⁠◆⁠ "ded": both sides.
         let middle = inserted("Added", [.init(name: "checkmark", at: 2)])
         XCTAssertEqual(kern(middle, 1), 5, accuracy: 0.001)
-        XCTAssertEqual(kern(middle, 3), 5, accuracy: 0.001)
+        XCTAssertEqual(trailing(middle, 3), 5, accuracy: 0.01)
         XCTAssertEqual(kern(middle, 0), 0)
-        // Next to a space and at the start: no spacing on that side.
+        // At the start, and right after a space.
         let spaced = inserted("In stock", [.init(name: "checkmark", at: 0), .init(name: "checkmark", at: 3)])
         XCTAssertEqual(shape(spaced), "◆+In ◆+stock")
-        XCTAssertEqual(kern(spaced, 0), 5, accuracy: 0.001, "after the leading symbol, before 'In'")
+        XCTAssertEqual(trailing(spaced, 0), 5, accuracy: 0.01, "after the leading symbol, before 'In'")
         XCTAssertEqual(kern(spaced, 4), 0, "the space before the second symbol keeps its advance")
-        XCTAssertEqual(kern(spaced, 5), 5, accuracy: 0.001, "after the second symbol, before 'stock'")
+        XCTAssertEqual(trailing(spaced, 5), 5, accuracy: 0.01, "after the second symbol, before 'stock'")
         // Two symbols: their spacings add up between them; custom and zero spacing.
         let pair = inserted("Hi", [.init(name: "star.fill", spacing: 0.5), .init(name: "checkmark", spacing: 0)])
         XCTAssertEqual(shape(pair), "Hi+◆+◆")
         XCTAssertEqual(kern(pair, 1), 10, accuracy: 0.001, "0.5 em before the first symbol")
-        XCTAssertEqual(kern(pair, 3), 10, accuracy: 0.001, "0.5 + 0 em between the symbols")
-        XCTAssertEqual(kern(pair, 5), 0)
+        XCTAssertEqual(trailing(pair, 3, symbol: "star.fill"), 10, accuracy: 0.01, "0.5 + 0 em between the symbols")
+        XCTAssertEqual(trailing(pair, 5), 0, accuracy: 0.01)
         let glued = inserted("Added", [.init(name: "checkmark", spacing: 0)])
         XCTAssertEqual(kern(glued, 4), 0)
+    }
+
+    /// A symbol in the middle of the text next to a space: spacing only on
+    /// the side that touches a letter, and the space is kept as it is.
+    func testMidTextSymbolNextToASpace() {
+        // "In" ⁠◆ " stock": spacing after "n", none after the symbol, the space kept.
+        let before = inserted("In stock", [.init(name: "checkmark", at: 2)])
+        XCTAssertEqual(shape(before), "In+◆ stock")
+        XCTAssertEqual(kern(before, 1), 5, accuracy: 0.001, "0.25 em between 'In' and the symbol")
+        XCTAssertEqual(trailing(before, 3), 0, accuracy: 0.01, "no spacing before the space")
+        XCTAssertEqual(kern(before, 4), 0, "the space keeps its advance")
+        // "In " ◆⁠ "stock": no spacing after the space, spacing before "stock".
+        let after = inserted("In stock", [.init(name: "checkmark", at: 3)])
+        XCTAssertEqual(shape(after), "In ◆+stock")
+        XCTAssertEqual(kern(after, 1), 0)
+        XCTAssertEqual(kern(after, 2), 0, "the space keeps its advance")
+        XCTAssertEqual(trailing(after, 3), 5, accuracy: 0.01, "0.25 em between the symbol and 'stock'")
+        // Spaces on both sides ("In ◆ stock" from "In  stock"): no spacing at all.
+        let both = inserted("In  stock", [.init(name: "checkmark", at: 3)])
+        XCTAssertEqual(shape(both), "In ◆ stock")
+        XCTAssertEqual(kern(both, 2), 0)
+        XCTAssertEqual(trailing(both, 3), 0, accuracy: 0.01)
     }
 
     func testSpacingAddsToLetterSpacing() {
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .kern: CGFloat(2)]
         let s = inserted("Ab", [.init(name: "checkmark", at: 1)], attributes: attrs)
         XCTAssertEqual(kern(s, 0), 7, accuracy: 0.001)
-        XCTAssertEqual(kern(s, 2), 7, accuracy: 0.001)
+        XCTAssertEqual(trailing(s, 2), 7, accuracy: 0.01)
     }
 
     func testTheCacheReusesUnchangedAttachments() {
@@ -261,6 +298,51 @@ final class InlineSymbolSpanTests: XCTestCase {
         }
     }
 
+    /// Drawn: a symbol between "H" and "H" has 0.25 em on both sides, and
+    /// next to a space it keeps the space and adds nothing on that side.
+    func testMidTextGapsAreDrawn() throws {
+        let fontSize: CGFloat = 28
+        let h = try render([
+            labelJSON("both", text: "HH", spans: ##"[ { "symbol": "checkmark", "at": 1 } ]"##, fontSize: 28, top: 10),
+            labelJSON("glued", text: "HH", spans: ##"[ { "symbol": "checkmark", "at": 1, "spacing": 0 } ]"##, fontSize: 28, top: 60),
+            labelJSON("space", text: "H H", spans: ##"[ { "symbol": "checkmark", "at": 2 } ]"##, fontSize: 28, top: 110),
+            labelJSON("spaceGlued", text: "H H", spans: ##"[ { "symbol": "checkmark", "at": 2, "spacing": 0 } ]"##, fontSize: 28, top: 160),
+        ], size: CGSize(width: 320, height: 220))
+        /// The ink runs (left, right) of a label's row, in points.
+        func runs(_ path: String) throws -> [ClosedRange<CGFloat>] {
+            let v = try labelView(h, path)
+            var out: [ClosedRange<CGFloat>] = []
+            var x: CGFloat = 0, start: CGFloat?
+            let step: CGFloat = 1.0 / 3
+            while x < 320 {
+                let ink = InkRows(of: h.superview, scale: 3, in: CGRect(x: x, y: v.frame.minY, width: step, height: v.frame.height)).columns != nil
+                if ink, start == nil { start = x }
+                if !ink, let s = start { out.append(s...x); start = nil }
+                x += step
+            }
+            // One run per glyph: thin strokes (the crossbar of an H) leave hairline gaps.
+            var merged: [ClosedRange<CGFloat>] = []
+            for r in out {
+                if let last = merged.last, r.lowerBound - last.upperBound < 1.5 { merged[merged.count - 1] = last.lowerBound...r.upperBound } else { merged.append(r) }
+            }
+            return merged
+        }
+        let both = try runs("box.both"), glued = try runs("box.glued")
+        XCTAssertEqual(both.count, 3, "H, ✓, H: \(both)")
+        XCTAssertEqual(glued.count, 3)
+        guard both.count == 3, glued.count == 3 else { return }
+        let leftGap = (both[1].lowerBound - both[0].upperBound) - (glued[1].lowerBound - glued[0].upperBound)
+        let rightGap = (both[2].lowerBound - both[1].upperBound) - (glued[2].lowerBound - glued[1].upperBound)
+        print(String(format: "[inline-symbol] mid-text spacing: left %.2f pt, right %.2f pt (0.25 em = %.2f)", leftGap, rightGap, 0.25 * fontSize))
+        XCTAssertEqual(leftGap, 0.25 * fontSize, accuracy: 0.5, "spacing before the symbol")
+        XCTAssertEqual(rightGap, 0.25 * fontSize, accuracy: 0.5, "spacing after the symbol")
+        // "H ✓H": the space is kept, spacing only before the second "H".
+        let space = try runs("box.space"), spaceGlued = try runs("box.spaceGlued")
+        guard space.count == 3, spaceGlued.count == 3 else { return XCTFail("H, ✓, H: \(space) \(spaceGlued)") }
+        XCTAssertEqual(space[1].lowerBound - space[0].upperBound, spaceGlued[1].lowerBound - spaceGlued[0].upperBound, accuracy: 0.4, "the space before the symbol is unchanged")
+        XCTAssertEqual((space[2].lowerBound - space[1].upperBound) - (spaceGlued[2].lowerBound - spaceGlued[1].upperBound), 0.25 * fontSize, accuracy: 0.5, "spacing after it")
+    }
+
     func testScaleAndColorOverride() throws {
         let h = try render([
             labelJSON("a", text: "HH", spans: ##"[ { "symbol": "checkmark", "scale": 1 } ]"##, fontSize: 20, top: 10),
@@ -347,7 +429,7 @@ final class InlineSymbolSpanTests: XCTestCase {
             label("a15", "Added", 15, top: 20),
             label("a28", "Added", 28, top: 50),
             label("green", "Added", 28, top: 100, spans: ##"[ { "from": 0, "to": 5, "color": "#1E7D32" }, { "symbol": "checkmark", "at": 5, "weight": "bold" } ]"##),
-            label("lead", "In stock", 15, top: 150, spans: ##"[ { "symbol": "shippingbox", "at": 0, "scale": 0.9 }, { "symbol": "checkmark.circle.fill", "at": 3, "color": "#1E7D32" } ]"##),
+            label("lead", "In stock", 15, top: 150, spans: ##"[ { "symbol": "shippingbox", "at": 0, "scale": 0.9 }, { "symbol": "checkmark.circle.fill", "at": 2, "color": "#1E7D32" } ]"##),
             label("wrap", "Added to your bag", 28, top: 190, width: 200),
             label("wrap15", "Added to your bag", 15, top: 290, width: 110),
         ], size: CGSize(width: 390, height: 350))
