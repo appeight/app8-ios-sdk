@@ -3,7 +3,7 @@ import UIKit
 /// Inline symbols in label text (app8-dsl `components/label.md`, "Inline
 /// symbols"): an SF Symbol drawn as part of a line of text, as a text
 /// attachment, sized to the font at its position and centred on its cap
-/// height. Android: `InlineSymbols.kt`; web renderer: `inline-symbols.ts`.
+/// height. Android: `InlineSymbols.kt`; web renderer: `inline-spans.ts`.
 enum InlineSymbols {
 
     /// A symbol span with its expressions resolved.
