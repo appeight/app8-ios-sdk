@@ -1,0 +1,306 @@
+//
+//  InlineSymbolSpanTests.swift
+//  App8EngineTests
+//
+//  Inline symbols in label text (app8-dsl components/label.md, "Inline
+//  symbols"): a span with `symbol` draws an SF Symbol in the line of text, as
+//  a text attachment sized to the font at its position and centred on its
+//  cap height. Measured on rendered pixels where it matters.
+//
+
+import XCTest
+@testable import App8Engine
+
+@MainActor
+final class InlineSymbolSpanTests: XCTestCase {
+
+    private typealias Span = DSL.Model.Component.Label.Properties.Span
+
+    // MARK: - Decoding
+
+    func testSymbolSpanDecodesWithoutARange() throws {
+        let json = ##"{ "text": "Added", "spans": [ { "symbol": "checkmark", "at": 5, "scale": 0.8, "color": "#FF0000", "weight": "bold" }, { "from": 0, "to": 2, "color": "#00FF00" } ] }"##
+        let p = try JSONDecoder().decode(DSL.Model.Component.Label.Properties.self, from: Data(json.utf8))
+        let spans = try XCTUnwrap(p.spans)
+        XCTAssertEqual(spans.count, 2)
+        XCTAssertEqual(spans[0].symbol, "checkmark")
+        XCTAssertEqual(spans[0].at, 5)
+        XCTAssertEqual(spans[0].scale, 0.8)
+        XCTAssertEqual(spans[0].weight, .bold)
+        XCTAssertTrue(spans[0].isSymbol)
+        XCTAssertNil(spans[0].from)
+        XCTAssertFalse(spans[1].isSymbol)
+        XCTAssertEqual(spans[1].from, 0)
+        XCTAssertEqual(spans[1].to, 2)
+    }
+
+    func testSymbolSpanDefaultsAndUnknownWeight() throws {
+        let json = ##"{ "text": "x", "spans": [ { "symbol": "{{ done ? 'checkmark' : '' }}", "weight": "chunky" } ] }"##
+        let p = try JSONDecoder().decode(DSL.Model.Component.Label.Properties.self, from: Data(json.utf8))
+        let span = try XCTUnwrap(p.spans?.first)
+        XCTAssertEqual(span.symbol, "{{ done ? 'checkmark' : '' }}", "expressions are kept for the view to resolve")
+        XCTAssertNil(span.at)
+        XCTAssertNil(span.scale)
+        XCTAssertNil(span.weight, "an unknown weight is ignored")
+    }
+
+    func testARangeSpanStillNeedsBothEnds() {
+        let json = ##"{ "text": "x", "spans": [ { "from": 0, "color": "#000000" } ] }"##
+        XCTAssertThrowsError(try JSONDecoder().decode(DSL.Model.Component.Label.Properties.self, from: Data(json.utf8)))
+    }
+
+    // MARK: - Insertion
+
+    private let font = UIFont.systemFont(ofSize: 20)
+
+    private func inserted(_ text: String, _ symbols: [InlineSymbols.Symbol], attributes: [NSAttributedString.Key: Any]? = nil) -> NSMutableAttributedString {
+        let attrs = attributes ?? [.font: font, .foregroundColor: UIColor.black]
+        let s = NSMutableAttributedString(string: text, attributes: attrs)
+        InlineSymbols.insert(symbols, into: s, baseAttributes: attrs, defaultColor: .black)
+        return s
+    }
+
+    /// The text with attachments as "◆" and word joiners as "+".
+    private func shape(_ s: NSAttributedString) -> String {
+        var out = ""
+        let ns = s.string as NSString
+        for i in 0..<ns.length {
+            if s.attribute(.attachment, at: i, effectiveRange: nil) != nil { out += "◆"; continue }
+            let c = ns.character(at: i)
+            out += c == 0x2060 ? "+" : String(utf16CodeUnits: [c], count: 1)
+        }
+        return out
+    }
+
+    func testPositionDefaultsToTheEndAndClamps() {
+        XCTAssertEqual(shape(inserted("Added", [.init(name: "checkmark")])), "Added+◆")
+        XCTAssertEqual(shape(inserted("Added", [.init(name: "checkmark", at: 999)])), "Added+◆")
+        XCTAssertEqual(shape(inserted("Added", [.init(name: "checkmark", at: -3)])), "◆+Added")
+        XCTAssertEqual(shape(inserted("Added", [.init(name: "checkmark", at: 2)])), "Ad+◆+ded")
+    }
+
+    func testASpaceNextToTheSymbolStaysABreakOpportunity() {
+        XCTAssertEqual(shape(inserted("Added ", [.init(name: "checkmark")])), "Added ◆")
+        XCTAssertEqual(shape(inserted("Free shipping", [.init(name: "shippingbox", at: 0), .init(name: "checkmark", at: 5)])), "◆+Free ◆+shipping")
+    }
+
+    func testSymbolsAtOneOffsetKeepTheirOrder() {
+        let s = inserted("Hi", [.init(name: "star.fill"), .init(name: "heart.fill"), .init(name: "checkmark")])
+        XCTAssertEqual(shape(s), "Hi+◆+◆+◆")
+        let images = (0..<s.length).compactMap { (s.attribute(.attachment, at: $0, effectiveRange: nil) as? NSTextAttachment)?.image }
+        let expected = ["star.fill", "heart.fill", "checkmark"].map { UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular))!.size }
+        XCTAssertEqual(images.map(\.size), expected)
+    }
+
+    func testEmptyAndUnknownSymbolsDrawNothing() {
+        XCTAssertEqual(shape(inserted("Added", [.init(name: "")])), "Added")
+        XCTAssertEqual(shape(inserted("Added", [.init(name: "not.a.real.symbol.name")])), "Added")
+    }
+
+    func testEmptyTextHoldsOnlyTheSymbol() {
+        let s = inserted("", [.init(name: "checkmark", at: 4)])
+        XCTAssertEqual(shape(s), "◆")
+        XCTAssertGreaterThan(s.size().width, 10)
+    }
+
+    func testSizeFollowsTheFontAndScale() throws {
+        for (size, scale) in [(15.0, 1.0), (28.0, 1.0), (20.0, 0.8), (20.0, 1.5)] {
+            let f = UIFont.systemFont(ofSize: size)
+            let s = inserted("A", [.init(name: "checkmark", scale: scale)], attributes: [.font: f])
+            let a = try XCTUnwrap(s.attribute(.attachment, at: s.length - 1, effectiveRange: nil) as? NSTextAttachment)
+            let expected = UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: size * scale))!.size
+            XCTAssertEqual(a.bounds.size.width, expected.width, accuracy: 0.01)
+            XCTAssertEqual(a.bounds.size.height, expected.height, accuracy: 0.01)
+            // Centred on the cap height.
+            XCTAssertEqual(a.bounds.midY, f.capHeight / 2, accuracy: 0.5, "size \(size) scale \(scale)")
+        }
+    }
+
+    func testColorAndWeightComeFromThePosition() throws {
+        let s = NSMutableAttributedString(string: "Ab", attributes: [.font: UIFont.systemFont(ofSize: 20), .foregroundColor: UIColor.black])
+        s.addAttributes([.foregroundColor: UIColor.red, .font: UIFont.systemFont(ofSize: 20, weight: .bold)], range: NSRange(location: 1, length: 1))
+        let base: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 20)]
+        InlineSymbols.insert([.init(name: "checkmark", at: 2), .init(name: "checkmark", at: 1), .init(name: "checkmark", at: 0, color: .blue, weight: .ultraLight)],
+                             into: s, baseAttributes: base, defaultColor: .black)
+        let attachments = (0..<s.length).compactMap { s.attribute(.attachment, at: $0, effectiveRange: nil) as? NSTextAttachment }
+        XCTAssertEqual(attachments.count, 3)
+        func size(_ w: UIImage.SymbolWeight) -> CGSize { UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: w))!.size }
+        XCTAssertEqual(attachments[0].bounds.size, size(.ultraLight), "override weight")
+        XCTAssertEqual(attachments[1].bounds.size, size(.regular), "after the regular 'A'")
+        XCTAssertEqual(attachments[2].bounds.size, size(.bold), "after the bold 'b'")
+        XCTAssertEqual(UIFont.systemFont(ofSize: 20, weight: .semibold).inlineSymbolWeight, .semibold)
+    }
+
+    func testTheCacheReusesUnchangedAttachments() {
+        let cache = InlineSymbols.Cache()
+        func build() -> NSAttributedString {
+            let s = NSMutableAttributedString(string: "Added", attributes: [.font: font, .foregroundColor: UIColor.black])
+            InlineSymbols.insert([.init(name: "checkmark")], into: s, baseAttributes: [:], defaultColor: .black, cache: cache)
+            return s
+        }
+        XCTAssertTrue(build().isEqual(to: build()), "the same text and symbols compare equal, so the label does not measure again")
+    }
+
+    // MARK: - Rendering
+
+    private func labelJSON(_ id: String, text: String, spans: String, fontSize: Int, top: Int, extra: String = "") -> String {
+        """
+        { "type": "label", "id": "\(id)",
+          "content": {
+            "properties": { "text": "\(text)", "numberOfLines": 1, "spans": \(spans) },
+            "style": { "text": { "fontSize": \(fontSize), "color": "#000000"\(extra) } },
+            "layout": { "constraints": [ { "type": "leading", "target": "superview", "constant": 10 }, { "type": "top", "target": "superview", "constant": \(top) } ] }
+          } }
+        """
+    }
+
+    private func render(_ children: [String], variables: String = "{}", size: CGSize = CGSize(width: 320, height: 200)) throws -> RenderHarness {
+        let json = """
+        { "type": "view", "id": "box",
+          "content": { "variables": \(variables), "layout": { "width": \(Int(size.width)), "height": \(Int(size.height)) }, "children": [ \(children.joined(separator: ",")) ] } }
+        """
+        let harness = RenderHarness(size: size, inWindow: false)
+        try harness.render(json)
+        settle(harness)
+        return harness
+    }
+
+    private func settle(_ harness: RenderHarness) {
+        for _ in 0..<3 {
+            harness.drain(0.1)
+            harness.superview.setNeedsLayout()
+            harness.superview.layoutIfNeeded()
+        }
+    }
+
+    private func labelView(_ harness: RenderHarness, _ path: String) throws -> UIView {
+        try XCTUnwrap(harness.service.componentRegistry.viewRegistry.view(forId: path))
+    }
+
+    /// The symbol is part of the label's size and sits centred on the
+    /// capitals: its ink's middle is the middle of the "H" ink.
+    func testSymbolIsSizedAndCentredOnTheCapitals() throws {
+        for fontSize in [15, 28] {
+            let h = try render([
+                labelJSON("plain", text: "HH", spans: "[]", fontSize: fontSize, top: 10),
+                labelJSON("sym", text: "HH", spans: ##"[ { "symbol": "checkmark" } ]"##, fontSize: fontSize, top: 100),
+            ])
+            let plain = try labelView(h, "box.plain"), sym = try labelView(h, "box.sym")
+            let checkWidth = UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: CGFloat(fontSize)))!.size.width
+            XCTAssertEqual(sym.frame.width - plain.frame.width, checkWidth, accuracy: 1, "\(fontSize) pt: the label grows by the symbol")
+            let capInk = InkRows(of: h.superview, scale: 3, in: CGRect(x: 0, y: plain.frame.minY - 5, width: 320, height: plain.frame.height + 10))
+            let symInk = InkRows(of: h.superview, scale: 3, in: CGRect(x: plain.frame.maxX + 0.5, y: sym.frame.minY - 5, width: 320 - plain.frame.maxX - 0.5, height: sym.frame.height + 10))
+            let capMid = capInk.centre - plain.frame.minY, symMid = symInk.centre - sym.frame.minY
+            let capHeight = capInk.bottom - capInk.top, symHeight = symInk.bottom - symInk.top
+            print(String(format: "[inline-symbol] %d pt: cap ink %.2f pt tall, mid %.2f; symbol ink %.2f pt tall, mid %.2f", fontSize, capHeight, capMid, symHeight, symMid))
+            XCTAssertEqual(symMid, capMid, accuracy: 0.75, "\(fontSize) pt: centred on the capitals")
+            XCTAssertEqual(symHeight, capHeight, accuracy: capHeight * 0.25, "\(fontSize) pt: about as tall as the capitals")
+            XCTAssertEqual(sym.frame.height, plain.frame.height, accuracy: 0.5, "\(fontSize) pt: the line keeps its height")
+        }
+    }
+
+    func testScaleAndColorOverride() throws {
+        let h = try render([
+            labelJSON("a", text: "HH", spans: ##"[ { "symbol": "checkmark", "scale": 1 } ]"##, fontSize: 20, top: 10),
+            labelJSON("b", text: "HH", spans: ##"[ { "symbol": "checkmark", "scale": 2, "color": "#FF0000" } ]"##, fontSize: 20, top: 100),
+        ])
+        let a = try labelView(h, "box.a"), b = try labelView(h, "box.b")
+        XCTAssertGreaterThan(b.frame.width - a.frame.width, 15, "scale 2 draws a symbol twice the size")
+        XCTAssertGreaterThan(b.frame.height, a.frame.height, "a symbol taller than the line makes the line taller")
+    }
+
+    /// Bound text: the symbol follows the text and the label measures again.
+    func testBoundTextMovesTheSymbolAndRemeasures() throws {
+        let h = try render(
+            [labelJSON("l", text: "{{ word }}", spans: ##"[ { "symbol": "{{ done ? 'checkmark' : '' }}" } ]"##, fontSize: 17, top: 10)],
+            variables: ##"{ "word": { "type": "string", "initialValue": "Add" }, "done": { "type": "boolean", "initialValue": false } }"##
+        )
+        let root = try XCTUnwrap(h.viewModel("box", as: CViewModel.self))
+        let label = try labelView(h, "box.l")
+        let w0 = label.frame.width
+        try root.variableStore.setValue(name: "done", value: true)
+        settle(h)
+        let w1 = label.frame.width
+        XCTAssertGreaterThan(w1, w0 + 10, "the symbol appears")
+        try root.variableStore.setValue(name: "word", value: "Added to bag")
+        settle(h)
+        let uiLabel = try XCTUnwrap(h.find(UILabel.self, in: label))
+        XCTAssertGreaterThan(label.frame.width, w1 + 40, "the label measures the longer text with the symbol")
+        XCTAssertEqual(uiLabel.attributedText?.string.hasPrefix("Added to bag"), true)
+        XCTAssertNotNil(uiLabel.attributedText?.attribute(.attachment, at: (uiLabel.attributedText?.length ?? 1) - 1, effectiveRange: nil), "the symbol is still at the end")
+    }
+
+    /// A centred, wrapping label: the symbol stays on the line of the word
+    /// it touches and the label is as tall as its two lines.
+    func testWrappedCentredLabelKeepsTheSymbolWithItsWord() throws {
+        let json = """
+        { "type": "label", "id": "l",
+          "content": {
+            "properties": { "text": "Added to your bag", "numberOfLines": 2, "spans": [ { "symbol": "checkmark" } ] },
+            "style": { "text": { "fontSize": 20, "color": "#000000", "alignment": "center" } },
+            "layout": { "constraints": [ { "type": "leading", "target": "superview", "constant": 10 }, { "type": "trailing", "target": "superview", "constant": -10 }, { "type": "top", "target": "superview", "constant": 10 } ] }
+          } }
+        """
+        let h = try render([json], size: CGSize(width: 150, height: 200))
+        let label = try labelView(h, "box.l")
+        let ui = try XCTUnwrap(h.find(UILabel.self, in: label))
+        XCTAssertEqual(label.frame.height, ui.font.lineHeight * 2, accuracy: 2, "two lines")
+        let ink = InkRows(of: h.superview, scale: 3, in: label.frame)
+        XCTAssertEqual(ink.bands.count, 2, "two lines of ink")
+        // The last line holds "bag✓": the symbol did not go to a line on its own.
+        let attributed = try XCTUnwrap(ui.attributedText)
+        let storage = NSTextStorage(attributedString: attributed)
+        let manager = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: label.bounds.width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        var lines: [String] = []
+        manager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: manager.numberOfGlyphs)) { _, _, _, range, _ in
+            lines.append((attributed.string as NSString).substring(with: manager.characterRange(forGlyphRange: range, actualGlyphRange: nil)))
+        }
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertTrue(lines.last?.contains("bag") == true && lines.last?.contains("\u{FFFC}") == true, "lines: \(lines)")
+    }
+
+    // MARK: - Sample render
+
+    /// The sample of the spec ("Added" and a checkmark at 15 and 28 pt in a
+    /// custom font, a centred label wrapped on two lines), written as a PNG
+    /// when `TEST_RUNNER_INLINE_SYMBOL_SHOTS` names a directory.
+    func testSampleRender() throws {
+        func label(_ id: String, _ text: String, _ size: Int, top: Int, spans: String = ##"[ { "symbol": "checkmark" } ]"##, width: Int? = nil, extra: String = "") -> String {
+            let w = width.map { #", { "type": "width", "constant": \#($0) }"# } ?? ""
+            let x = width == nil ? #"{ "type": "leading", "target": "superview", "constant": 20 }"# : #"{ "type": "centerX", "target": "superview" }"#
+            return """
+            { "type": "label", "id": "\(id)",
+              "content": {
+                "properties": { "text": "\(text)", "numberOfLines": \(width == nil ? 1 : 2), "spans": \(spans) },
+                "style": { "text": { "fontFamily": "Georgia", "fontSize": \(size), "color": "#1C1C1E", "alignment": "center"\(extra) } },
+                "layout": { "constraints": [ \(x), { "type": "top", "target": "superview", "constant": \(top) }\(w) ] }
+              } }
+            """
+        }
+        let h = try render([
+            label("a15", "Added", 15, top: 20),
+            label("a28", "Added", 28, top: 50),
+            label("green", "Added", 28, top: 100, spans: ##"[ { "from": 0, "to": 5, "color": "#1E7D32" }, { "symbol": "checkmark", "at": 5, "weight": "bold" } ]"##),
+            label("lead", "In stock", 15, top: 150, spans: ##"[ { "symbol": "shippingbox", "at": 0, "scale": 0.9 }, { "symbol": "checkmark.circle.fill", "at": 2, "color": "#1E7D32" } ]"##),
+            label("wrap", "Added to your bag", 28, top: 190, width: 200),
+            label("wrap15", "Added to your bag", 15, top: 290, width: 110),
+        ], size: CGSize(width: 390, height: 350))
+        let wrap = try labelView(h, "box.wrap")
+        XCTAssertGreaterThan(wrap.frame.height, 60, "two lines")
+        guard let dir = ProcessInfo.processInfo.environment["INLINE_SYMBOL_SHOTS"] else { return }
+        let view = h.superview
+        view.backgroundColor = .white
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3
+        let image = UIGraphicsImageRenderer(bounds: view.bounds, format: format).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(view.bounds)
+            view.layer.render(in: ctx.cgContext)
+        }
+        try XCTUnwrap(image.pngData()).write(to: URL(fileURLWithPath: dir).appendingPathComponent("ios-inline-symbols.png"))
+    }
+}
