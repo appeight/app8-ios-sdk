@@ -18,19 +18,27 @@ enum InlineSymbols {
         let color: UIColor?
         /// Overrides the weight of the font at the position.
         let weight: UIImage.SymbolWeight?
+        /// Space between the symbol and a character it touches, in em of
+        /// the font size at its position.
+        let spacing: CGFloat
 
-        init(name: String, at: Int? = nil, scale: CGFloat = 1, color: UIColor? = nil, weight: UIImage.SymbolWeight? = nil) {
+        init(name: String, at: Int? = nil, scale: CGFloat = 1, color: UIColor? = nil, weight: UIImage.SymbolWeight? = nil,
+             spacing: CGFloat = InlineSymbols.defaultSpacing) {
             self.name = name
             self.at = at
             self.scale = scale
             self.color = color
             self.weight = weight
+            self.spacing = spacing
         }
     }
 
     /// U+2060 WORD JOINER: no line break between a symbol and the word it
     /// touches. Default-ignorable, so it draws nothing and has no width.
     static let wordJoiner = "\u{2060}"
+
+    /// The default space between a symbol and a character it touches, in em.
+    static let defaultSpacing: CGFloat = 0.25
 
     /// Reuses attachments between updates: `NSTextAttachment` compares by
     /// identity, so an unchanged text with new attachments would read as a
@@ -80,24 +88,42 @@ enum InlineSymbols {
             let attributes: [NSAttributedString.Key: Any] = length == 0
                 ? baseAttributes
                 : text.attributes(at: offset > 0 ? offset - 1 : 0, effectiveRange: nil)
-            let pieces = groups[offset]!.compactMap { symbol -> NSAttributedString? in
-                guard let attachment = attachment(for: symbol, attributes: attributes, defaultColor: defaultColor, cache: cache) else { return nil }
+            let fontSize = ((attributes[.font] as? UIFont) ?? UIFont.systemFont(ofSize: 17)).pointSize
+            let drawn = groups[offset]!.compactMap { symbol -> (Symbol, NSTextAttachment)? in
+                attachment(for: symbol, attributes: attributes, defaultColor: defaultColor, cache: cache).map { (symbol, $0) }
+            }
+            guard !drawn.isEmpty else { continue }
+            let touchesBefore = offset > 0 && !isBreakable(string.character(at: offset - 1))
+            let touchesAfter = offset < length && !isBreakable(string.character(at: offset))
+            let baseKern = (attributes[.kern] as? CGFloat) ?? 0
+            let joiner = NSAttributedString(string: wordJoiner, attributes: attributes)
+            let group = NSMutableAttributedString()
+            if touchesBefore { group.append(joiner) }
+            for (i, (symbol, attachment)) in drawn.enumerated() {
                 var attrs = attributes
                 attrs[.attachment] = attachment
                 // The attachment is not text: no decoration under it.
                 attrs[.underlineStyle] = nil
                 attrs[.strikethroughStyle] = nil
-                return NSAttributedString(string: "\u{FFFC}", attributes: attrs)
-            }
-            guard !pieces.isEmpty else { continue }
-            let joiner = NSAttributedString(string: wordJoiner, attributes: attributes)
-            let group = NSMutableAttributedString()
-            if offset > 0, !isBreakable(string.character(at: offset - 1)) { group.append(joiner) }
-            for (i, piece) in pieces.enumerated() {
+                // Kern is space after a glyph: the symbol's right spacing,
+                // plus the next symbol's left spacing.
+                var after: CGFloat = 0
+                if i + 1 < drawn.count {
+                    after = (symbol.spacing + drawn[i + 1].0.spacing) * fontSize
+                } else if touchesAfter {
+                    after = symbol.spacing * fontSize
+                }
+                if after != 0 { attrs[.kern] = baseKern + after }
                 if i > 0 { group.append(joiner) }
-                group.append(piece)
+                group.append(NSAttributedString(string: "\u{FFFC}", attributes: attrs))
             }
-            if offset < length, !isBreakable(string.character(at: offset)) { group.append(joiner) }
+            if touchesAfter { group.append(joiner) }
+            // The left spacing: after the character the first symbol touches.
+            if touchesBefore, drawn[0].0.spacing != 0 {
+                let previous = string.rangeOfComposedCharacterSequence(at: offset - 1)
+                let kern = (text.attribute(.kern, at: previous.location, effectiveRange: nil) as? CGFloat) ?? 0
+                text.addAttribute(.kern, value: kern + drawn[0].0.spacing * fontSize, range: previous)
+            }
             text.insert(group, at: offset)
         }
         cache?.endBuild()

@@ -684,7 +684,8 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
                 at: span.at,
                 scale: span.scale.map { CGFloat($0) }.flatMap { $0.isFinite && $0 >= 0 ? min($0, 100) : nil } ?? 1,
                 color: viewModel?.resolveColor(span.color),
-                weight: span.weight.map { UIFont.symbolWeight(nearest: $0.uiFontWeight.rawValue) }
+                weight: span.weight.map { UIFont.symbolWeight(nearest: $0.uiFontWeight.rawValue) },
+                spacing: span.spacing.map { CGFloat($0) }.flatMap { $0.isFinite ? max(-1, min($0, 10)) : nil } ?? InlineSymbols.defaultSpacing
             )
         }
         guard !symbols.isEmpty else { return }

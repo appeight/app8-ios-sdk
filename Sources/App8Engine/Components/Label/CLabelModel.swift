@@ -56,9 +56,11 @@ extension DSL.Model.Component {
                 let at: Int?
                 let scale: Double?
                 let weight: DSL.Model.Style.Font.Weight?
+                /// Space between the symbol and a character it touches, in em.
+                let spacing: Double?
 
                 init(from: Int? = nil, to: Int? = nil, fontFamily: String? = nil, color: String? = nil,
-                     symbol: String? = nil, at: Int? = nil, scale: Double? = nil, weight: DSL.Model.Style.Font.Weight? = nil) {
+                     symbol: String? = nil, at: Int? = nil, scale: Double? = nil, weight: DSL.Model.Style.Font.Weight? = nil, spacing: Double? = nil) {
                     self.from = from
                     self.to = to
                     self.fontFamily = fontFamily
@@ -67,10 +69,11 @@ extension DSL.Model.Component {
                     self.at = at
                     self.scale = scale
                     self.weight = weight
+                    self.spacing = spacing
                 }
 
                 private enum CodingKeys: String, CodingKey {
-                    case from, to, fontFamily, color, symbol, at, scale, weight
+                    case from, to, fontFamily, color, symbol, at, scale, weight, spacing
                 }
 
                 init(from decoder: Decoder) throws {
@@ -89,6 +92,7 @@ extension DSL.Model.Component {
                     at = try c.decodeIfPresent(Int.self, forKey: .at)
                     scale = try c.decodeIfPresent(Double.self, forKey: .scale)
                     weight = try? c.decodeIfPresent(DSL.Model.Style.Font.Weight.self, forKey: .weight)
+                    spacing = try c.decodeIfPresent(Double.self, forKey: .spacing)
                 }
 
                 var isSymbol: Bool { symbol != nil }
