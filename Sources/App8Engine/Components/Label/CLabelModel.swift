@@ -33,15 +33,69 @@ extension DSL.Model.Component {
                 spans = try c.decodeIfPresent([Span].self, forKey: .spans)
             }
 
-            /// Inline style override for a character range on a label.
-            /// `from` is inclusive, `to` is exclusive. Indices are UTF-16
-            /// offsets — for ASCII / BMP-only text these match `text.count`.
-            /// Out-of-range indices are clamped silently at render time.
+            /// Inline style override for a character range on a label, or an
+            /// inline symbol (`symbol` set).
+            ///
+            /// Range spans: `from` is inclusive, `to` is exclusive. Indices are
+            /// UTF-16 offsets — for ASCII / BMP-only text these match
+            /// `text.count`. Out-of-range indices are clamped silently at
+            /// render time.
+            ///
+            /// Symbol spans: an SF Symbol drawn in the line of text before the
+            /// UTF-16 offset `at` (default: the end), at `scale` × the point
+            /// size of the font there, centred on its cap height, in `color`
+            /// or the text's color, in `weight` or the font's weight
+            /// (app8-dsl `components/label.md`, "Inline symbols").
             struct Span: Decodable {
-                let from: Int
-                let to: Int
+                let from: Int?
+                let to: Int?
                 let fontFamily: String?
                 let color: String?
+                /// SF Symbol name; may be an expression. Empty draws nothing.
+                let symbol: String?
+                let at: Int?
+                let scale: Double?
+                let weight: DSL.Model.Style.Font.Weight?
+                /// Space between the symbol and a character it touches, in em.
+                let spacing: Double?
+
+                init(from: Int? = nil, to: Int? = nil, fontFamily: String? = nil, color: String? = nil,
+                     symbol: String? = nil, at: Int? = nil, scale: Double? = nil, weight: DSL.Model.Style.Font.Weight? = nil, spacing: Double? = nil) {
+                    self.from = from
+                    self.to = to
+                    self.fontFamily = fontFamily
+                    self.color = color
+                    self.symbol = symbol
+                    self.at = at
+                    self.scale = scale
+                    self.weight = weight
+                    self.spacing = spacing
+                }
+
+                private enum CodingKeys: String, CodingKey {
+                    case from, to, fontFamily, color, symbol, at, scale, weight, spacing
+                }
+
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    symbol = try c.decodeIfPresent(String.self, forKey: .symbol)
+                    if symbol == nil {
+                        // A range span: both ends are required, as before.
+                        from = try c.decode(Int.self, forKey: .from)
+                        to = try c.decode(Int.self, forKey: .to)
+                    } else {
+                        from = try c.decodeIfPresent(Int.self, forKey: .from)
+                        to = try c.decodeIfPresent(Int.self, forKey: .to)
+                    }
+                    fontFamily = try c.decodeIfPresent(String.self, forKey: .fontFamily)
+                    color = try c.decodeIfPresent(String.self, forKey: .color)
+                    at = try c.decodeIfPresent(Int.self, forKey: .at)
+                    scale = try c.decodeIfPresent(Double.self, forKey: .scale)
+                    weight = try? c.decodeIfPresent(DSL.Model.Style.Font.Weight.self, forKey: .weight)
+                    spacing = try c.decodeIfPresent(Double.self, forKey: .spacing)
+                }
+
+                var isSymbol: Bool { symbol != nil }
             }
         }
     }

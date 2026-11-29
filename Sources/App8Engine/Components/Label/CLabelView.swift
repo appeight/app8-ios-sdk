@@ -35,6 +35,9 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
 
     // MARK: - Inline span overrides (per-character-range style)
     private var currentSpans: [DSL.Model.Component.Label.Properties.Span]?
+    /// Attachments of the inline symbols, reused while they do not change.
+    private let inlineSymbolCache = InlineSymbols.Cache()
+    private var warnedSymbols = Set<String>()
     /// `properties.numberOfLines`; wins over the text style's `numberOfLines`.
     private var propertyNumberOfLines: Int?
     /// Last applied text style, re-applied when `properties.numberOfLines` changes.
@@ -516,6 +519,8 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
             let attributed = NSMutableAttributedString(string: text, attributes: baseAttrs)
             if let spans = currentSpans, !spans.isEmpty {
                 applySpanOverrides(spans, to: attributed)
+                // After the range spans: their offsets count the text alone.
+                insertInlineSymbols(spans, into: attributed, baseAttributes: baseAttrs)
             }
             // Letter spacing is space between glyphs. UIKit adds it after the
             // last glyph of a line too, and an underline or strikethrough
@@ -645,9 +650,10 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
     ) {
         let totalLength = attributed.length
         let baseSize = label.font?.pointSize ?? 17
-        for span in spans {
-            let from = max(0, min(span.from, totalLength))
-            let to = max(from, min(span.to, totalLength))
+        for span in spans where !span.isSymbol {
+            guard let spanFrom = span.from, let spanTo = span.to else { continue }
+            let from = max(0, min(spanFrom, totalLength))
+            let to = max(from, min(spanTo, totalLength))
             guard to > from else { continue }
             let range = NSRange(location: from, length: to - from)
             if let family = span.fontFamily, let font = UIFont(name: family, size: baseSize) {
@@ -657,6 +663,39 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
                 attributed.addAttribute(.foregroundColor, value: color, range: range)
             }
         }
+    }
+
+    /// Inline symbols (spans with `symbol`): SF Symbol attachments sized to
+    /// the font at their position and centred on its cap height.
+    private func insertInlineSymbols(
+        _ spans: [DSL.Model.Component.Label.Properties.Span],
+        into attributed: NSMutableAttributedString,
+        baseAttributes: [NSAttributedString.Key: Any]
+    ) {
+        let symbols = spans.compactMap { span -> InlineSymbols.Symbol? in
+            guard let raw = span.symbol else { return nil }
+            let name = (viewModel?.resolvePropertyToString(raw) ?? raw).trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else { return nil }
+            if UIImage(systemName: name) == nil, warnedSymbols.insert(name).inserted {
+                viewModel?.service.context.logger.warning("label: inline symbol '\(name)' is not an SF Symbol; drawing nothing")
+            }
+            return InlineSymbols.Symbol(
+                name: name,
+                at: span.at,
+                scale: span.scale.map { CGFloat($0) }.flatMap { $0.isFinite && $0 >= 0 ? min($0, 100) : nil } ?? 1,
+                color: viewModel?.resolveColor(span.color),
+                weight: span.weight.map { UIFont.symbolWeight(nearest: $0.uiFontWeight.rawValue) },
+                spacing: span.spacing.map { CGFloat($0) }.flatMap { $0.isFinite ? max(-1, min($0, 10)) : nil } ?? InlineSymbols.defaultSpacing
+            )
+        }
+        guard !symbols.isEmpty else { return }
+        InlineSymbols.insert(
+            symbols,
+            into: attributed,
+            baseAttributes: baseAttributes,
+            defaultColor: label.textColor ?? .label,
+            cache: inlineSymbolCache
+        )
     }
 
     override func applyStyle(
@@ -875,6 +914,7 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
             if mutable.lineSpacing > 0 { mutable.lineSpacing *= scale }
             m.addAttribute(.paragraphStyle, value: mutable, range: range)
         }
+        InlineSymbols.scalingAttachments(of: m, by: scale)
         m.enumerateAttribute(.baselineOffset, in: fullRange, options: []) { value, range, _ in
             if let offset = value as? CGFloat, offset != 0 {
                 m.addAttribute(.baselineOffset, value: offset * scale, range: range)
