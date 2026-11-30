@@ -93,9 +93,11 @@ final class PhotoCapture: NSObject {
         sheet.addAction(UIAlertAction(title: request.cameraLabel, style: .default) { [weak self] _ in self?.openCamera() })
         sheet.addAction(UIAlertAction(title: request.libraryLabel, style: .default) { [weak self] _ in self?.openLibrary() })
         sheet.addAction(UIAlertAction(title: request.cancelLabel, style: .cancel) { [weak self] _ in self?.finish(.cancel) })
-        if let pop = sheet.popoverPresentationController {
+        // Only iPad needs an anchor. On iPhone an anchor makes iOS 26 present
+        // the sheet as a popover stuck to it, without the sheet's animation.
+        if UIDevice.current.userInterfaceIdiom == .pad, let pop = sheet.popoverPresentationController {
             pop.sourceView = top.view
-            pop.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.maxY, width: 0, height: 0)
+            pop.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
             pop.permittedArrowDirections = []
         }
         top.app8PresentInScreenStyle(sheet)
