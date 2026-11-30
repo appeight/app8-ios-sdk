@@ -75,12 +75,6 @@ class App8BaseView<Content: DSL.Model.Component.EntityContent>: UIView, App8Base
         return nil
     }
 
-    // MARK: - Accessibility
-
-    override func accessibilityActivate() -> Bool {
-        TapMenuBinder.activate(self) || super.accessibilityActivate()
-    }
-
     // MARK: - Constraint cache
 
     /// Constraints installed by the App8 layout engine; only these are ever removed.

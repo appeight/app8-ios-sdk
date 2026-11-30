@@ -16,9 +16,6 @@ extension DSL.Model.Component {
         /// Long-press preview + menu items (view, stackView, image, button).
         let contextMenu: M.ContextMenu?
 
-        /// Tap menu anchored to the component (view, stackView, image, button).
-        let menu: M.Menu?
-
         /// Universal interaction overrides (isUserInteractionEnabled, clipsToBounds,
         /// zIndex). Applies to every component type — see `M.Interaction`.
         let interaction: M.Interaction?
@@ -103,7 +100,6 @@ extension DSL.Model.Component {
             case analytics
             case gestures
             case contextMenu
-            case menu
             case interaction
             case accessibility
             case defaultStateName
@@ -185,8 +181,6 @@ extension DSL.Model.Component {
             }
             gestures         = try c.decodeIfPresent(M.Gestures.self, forKey: .gestures)
             contextMenu      = try c.decodeIfPresent(M.ContextMenu.self, forKey: .contextMenu)
-            // Lenient: a menu that is not an object is ignored, never fails the screen.
-            menu             = (try? c.decodeIfPresent(M.Menu.self, forKey: .menu)).flatMap { $0 }
             interaction      = try c.decodeIfPresent(M.Interaction.self, forKey: .interaction)
             accessibility    = try c.decodeIfPresent(M.Accessibility.self, forKey: .accessibility)
             defaultStateName = try c.decodeIfPresent(String.self, forKey: .defaultStateName)

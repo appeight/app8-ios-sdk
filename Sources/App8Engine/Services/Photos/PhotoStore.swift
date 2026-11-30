@@ -174,82 +174,32 @@ enum PhotoProcessing {
     }
 
     /// The crop (in upright pixels) and the output size for a w×h image.
-    /// The crop is centred on `focus` (0…1 of the image, top-left origin) as
-    /// far as the image's edges allow, else on the image's centre.
-    static func geometry(width w: CGFloat, height h: CGFloat, options o: Options, focus: CGPoint? = nil) -> Geometry {
+    static func geometry(width w: CGFloat, height h: CGFloat, options o: Options) -> Geometry {
         var sw = w, sh = h
         if let r = o.aspectRatio {
             if w / h > r { sw = (h * r).rounded() } else { sh = (w / r).rounded() }
         }
-        let x: CGFloat, y: CGFloat
-        if let focus {
-            x = min(max(focus.x * w - sw / 2, 0), w - sw).rounded()
-            y = min(max(focus.y * h - sh / 2, 0), h - sh).rounded()
-        } else {
-            x = ((w - sw) / 2).rounded()
-            y = ((h - sh) / 2).rounded()
-        }
-        let crop = CGRect(x: x, y: y, width: sw, height: sh)
+        let crop = CGRect(x: ((w - sw) / 2).rounded(), y: ((h - sh) / 2).rounded(), width: sw, height: sh)
         let scale = min(1, CGFloat(o.maxDimension) / max(sw, sh))
         return Geometry(crop: crop, size: CGSize(width: max(1, (sw * scale).rounded()), height: max(1, (sh * scale).rounded())))
     }
 
-    /// A focus point of the whole w×h image (0…1, top-left origin) in the
-    /// cropped image, 0…1.
-    static func focus(_ focus: CGPoint, inCrop crop: CGRect, width w: CGFloat, height h: CGFloat) -> CGPoint {
-        guard crop.width > 0, crop.height > 0 else { return CGPoint(x: 0.5, y: 0.5) }
-        let x = (focus.x * w - crop.minX) / crop.width
-        let y = (focus.y * h - crop.minY) / crop.height
-        return CGPoint(x: min(max(x, 0), 1), y: min(max(y, 0), 1))
-    }
-
-    struct Encoded {
-        let data: Data
-        let width: Int
-        let height: Int
-        /// The subject's centre in the stored image (0…1, top-left origin);
-        /// nil without a subject or when none was found.
-        let focus: CGPoint?
-    }
-
-    /// An upright, cropped, downscaled JPEG without metadata. With `subject`,
-    /// the subject is looked for in the downscaled photo before cropping and
-    /// the crop is centred on it.
-    static func encode(_ image: UIImage, options: Options, subject: PhotoSubject? = nil) -> Encoded? {
+    /// An upright, cropped, downscaled JPEG without metadata.
+    static func encode(_ image: UIImage, options: Options) -> (data: Data, width: Int, height: Int)? {
         // Upright size in pixels (UIImage.size is in points and already oriented).
         let w = image.size.width * image.scale, h = image.size.height * image.scale
         guard w > 0, h > 0 else { return nil }
-        var focus: CGPoint?
-        if let subject {
-            let base = geometry(width: w, height: h, options: options)
-            let factor = base.size.width / base.crop.width
-            if let scaled = render(image, size: CGSize(width: max(1, (w * factor).rounded()), height: max(1, (h * factor).rounded())))?.cgImage {
-                focus = PhotoSubjectDetector.focus(of: subject, in: scaled)
-            }
-        }
-        let g = geometry(width: w, height: h, options: options, focus: focus)
-        let factor = g.size.width / g.crop.width
+        let g = geometry(width: w, height: h, options: options)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
         format.preferredRange = .standard
+        let factor = g.size.width / g.crop.width
         let rendered = UIGraphicsImageRenderer(size: g.size, format: format).image { _ in
             // Drawing applies the orientation; the offset and scale do the crop.
             image.draw(in: CGRect(x: -g.crop.minX * factor, y: -g.crop.minY * factor, width: w * factor, height: h * factor))
         }
         guard let data = rendered.jpegData(compressionQuality: options.quality) else { return nil }
-        return Encoded(data: data, width: Int(g.size.width), height: Int(g.size.height),
-                       focus: focus.map { Self.focus($0, inCrop: g.crop, width: w, height: h) })
-    }
-
-    /// The whole image, upright, at `size` pixels.
-    private static func render(_ image: UIImage, size: CGSize) -> UIImage? {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        format.preferredRange = .standard
-        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            image.draw(in: CGRect(origin: .zero, size: size))
-        }
+        return (data, Int(g.size.width), Int(g.size.height))
     }
 }
