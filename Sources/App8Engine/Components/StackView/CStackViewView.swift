@@ -225,8 +225,6 @@ class CStackViewView: App8BaseView<DSL.Model.Component.StackView.C>, CViewProtoc
 
     @objc private func handleTapGesture(_ gesture: UITapGestureRecognizer) {
         viewModel?.service.context.logger.debug("CStackViewView.handleTapGesture: \(viewModel?.componentPath ?? "unknown")")
-        // The tap opened the component's menu (menu.md): its actions don't run.
-        if TapMenuBinder.ownsTap(self) { return }
         viewModel?.executeAction(for: .tap)
     }
 

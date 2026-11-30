@@ -625,8 +625,6 @@ class CView: App8BaseView<DSL.Model.Component.View.C>, CViewProtocol, StreamingU
 
     @objc private func handleTapGesture(_ gesture: UITapGestureRecognizer) {
         viewModel?.service.context.logger.debug("CView.handleTapGesture: \(viewModel?.componentPath ?? "unknown")")
-        // The tap opened the component's menu (menu.md): its actions don't run.
-        if TapMenuBinder.ownsTap(self) { return }
         viewModel?.executeAction(for: .tap)
     }
 
