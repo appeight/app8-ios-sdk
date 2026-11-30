@@ -41,6 +41,15 @@ protocol ComponentViewModelAbstract: AnyObject {
     func executeContextMenuActions(_ actions: [DSL.Model.Action])
     /// Builds the screen the first push in `actions` opens, ahead of the push.
     func prepareContextMenuPush(_ actions: [DSL.Model.Action]) async -> (screenId: String, params: [String: Any], controller: UIViewController)?
+
+    /// `content.menu` declared on this component (menu.md).
+    var menuProps: DSL.Model.Menu? { get }
+    /// The component's `tap` actions (empty without).
+    var tapActionList: [DSL.Model.Action] { get }
+    /// A tap opened the component's menu: fires the `tap` analytics (the
+    /// auto tap event and an author `analytics.tap`) without running the
+    /// `tap` actions; logs `menu.tapIgnored` once when both are set.
+    func fireMenuTap(isOwnMenu: Bool)
 }
 
 /// Defaults for lightweight conformers (e.g. `CellVariableStoreWrapper`) that
@@ -62,6 +71,9 @@ extension ComponentViewModelAbstract {
     var componentService: ComponentService? { nil }
     func executeContextMenuActions(_ actions: [DSL.Model.Action]) {}
     func prepareContextMenuPush(_ actions: [DSL.Model.Action]) async -> (screenId: String, params: [String: Any], controller: UIViewController)? { nil }
+    var menuProps: DSL.Model.Menu? { nil }
+    var tapActionList: [DSL.Model.Action] { [] }
+    func fireMenuTap(isOwnMenu: Bool) {}
 }
 
 protocol ComponentService: AnyObject, ComponentRenderer, A8.DataSourceHolder {
@@ -300,6 +312,17 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
     /// Context-menu item / preview-tap actions, in this component's scope.
     func executeContextMenuActions(_ actions: [DSL.Model.Action]) {
         for action in actions { executeAction(action) }
+    }
+
+    /// `content.menu` (nil unless declared).
+    var menuProps: DSL.Model.Menu? { component.menu }
+    var tapActionList: [DSL.Model.Action] { component.actions?[.tap] ?? [] }
+
+    func fireMenuTap(isOwnMenu: Bool) {
+        if isOwnMenu, !tapActionList.isEmpty {
+            warnOnce(key: "menu.tapIgnored:\(componentPath)", "menu.tapIgnored: '\(componentPath)' declares both tap and menu — the menu opens, the tap actions do not run")
+        }
+        fireTriggerAnalytics(for: .tap)
     }
 
     func prepareContextMenuPush(_ actions: [DSL.Model.Action]) async -> (screenId: String, params: [String: Any], controller: UIViewController)? {

@@ -8,7 +8,7 @@ class CImageView: App8BaseView<DSL.Model.Component.Image.C>, CViewProtocol {
     var layoutModeContext: App8LayoutMode? { viewModel?.service.context.layoutMode }
     weak var materialView: MaterialView?
     let contentView = UIView()
-    private let imageView = UIImageView()
+    private let imageView = FocusImageView()
 
     override var intrinsicContentSource: UIView? { imageView }
 
@@ -53,12 +53,14 @@ class CImageView: App8BaseView<DSL.Model.Component.Image.C>, CViewProtocol {
         case .asset(let asset): expressions = [asset.name]
         default: break
         }
+        expressions += viewModel.component.properties.focus?.expressions ?? []
         let deps = ExpressionDependencies.names(in: expressions)
         variablesCancellable = viewModel.variablesChanged
             .filter { name in name == "item" || name.isEmpty || deps?.contains(name) ?? true }
             .prepend("")
             .sink { [weak self] _ in
                 guard let self, let vm = self.viewModel else { return }
+                self.applyFocus(viewModel: vm)
                 self.applyImageContent(viewModel: vm, animated: false)
             }
     }
@@ -118,6 +120,20 @@ class CImageView: App8BaseView<DSL.Model.Component.Image.C>, CViewProtocol {
 
         applyImageContent(viewModel: viewModel, animated: animated)
         updateChildren(viewModel: viewModel, animated: animated)
+    }
+
+    /// `properties.focus` (image.md, Focus), resolved in the image's scope.
+    private func applyFocus(viewModel: CImageViewModel) {
+        guard let focus = viewModel.component.properties.focus else {
+            imageView.focus = nil
+            return
+        }
+        func resolve(_ raw: AnyCodableValue?) -> CGFloat {
+            guard let value = raw?.value else { return 0.5 }
+            if let expression = value as? String { return ImageFocus.coordinate(viewModel.resolveProperty(expression)) }
+            return ImageFocus.coordinate(value)
+        }
+        imageView.focus = CGPoint(x: resolve(focus.x), y: resolve(focus.y))
     }
 
     private func applyImageContent(viewModel: CImageViewModel, animated: Bool) {
@@ -314,3 +330,69 @@ extension CImageView: StreamingUpdatable {
 extension CImageView: ContextMenuHost {
     var contextMenuViewModel: ComponentViewModelAbstract? { viewModel }
 }
+
+// MARK: - Focus
+
+/// An image view that, with a `focus` and `scaleAspectFill`, shows the part
+/// of the image the focus keeps in view (image.md, Focus): the layer's
+/// `contentsRect` is the visible part, so corners, borders and clipping stay
+/// the view's own. Without a focus, or for other content modes, it is a plain
+/// `UIImageView`.
+final class FocusImageView: UIImageView {
+
+    /// 0…1 of the image, top-left origin; nil: no focus (centred).
+    var focus: CGPoint? {
+        didSet {
+            guard focus != oldValue else { return }
+            // Set again: an image shown before the focus is made upright.
+            if oldValue == nil, let image { self.image = image }
+            applyFocus()
+        }
+    }
+
+    /// `contentsRect` is in the bitmap's own pixels, so with a focus an image
+    /// with an EXIF orientation (a camera JPEG) is drawn upright first.
+    override var image: UIImage? {
+        get { super.image }
+        set {
+            super.image = focus == nil ? newValue : newValue.map(Self.upright)
+            applyFocus()
+        }
+    }
+
+    static func upright(_ image: UIImage) -> UIImage {
+        guard image.imageOrientation != .up, !image.isSymbolImage else { return image }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        return UIGraphicsImageRenderer(size: image.size, format: format)
+            .image { _ in image.draw(at: .zero) }
+            .withRenderingMode(image.renderingMode)
+    }
+
+    override var contentMode: UIView.ContentMode {
+        didSet { if contentMode != oldValue { applyFocus() } }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        applyFocus()
+    }
+
+    /// The `contentsRect` in use (unit rect), for tests.
+    var focusContentsRect: CGRect { layer.contentsRect }
+
+    private func applyFocus() {
+        var rect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        if let focus, contentMode == .scaleAspectFill, let image, !image.isSymbolImage,
+           image.resizingMode == .tile, image.capInsets == .zero,
+           let visible = ImageFocus.visibleRect(imageSize: image.size, bounds: bounds.size, focus: focus) {
+            rect = visible
+        }
+        guard layer.contentsRect != rect else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.contentsRect = rect
+        CATransaction.commit()
+    }
+}
+
