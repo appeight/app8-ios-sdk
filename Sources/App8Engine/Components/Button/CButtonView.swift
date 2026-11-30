@@ -5,7 +5,7 @@ class CButtonView: App8BaseView<DSL.Model.Component.Button.C>, CViewProtocol {
 
     weak var materialView: MaterialView?
     let contentView = UIView()
-    private let button = UIButton(type: .system)
+    private let button = TapMenuButton(type: .system)
     private var viewModel: CButtonViewModel?  // strong ref keeps viewModel alive
     private var propertiesCancellable: AnyCancellable?
 
@@ -111,7 +111,61 @@ class CButtonView: App8BaseView<DSL.Model.Component.Button.C>, CViewProtocol {
     }
 
     @objc private func handleTap() {
-        viewModel?.executeAction(for: .tap)
+        // A tap that belongs to the menu (menu.md) runs no `tap` actions.
+        switch tapMenu?.session.state ?? .none {
+        case .none: viewModel?.executeAction(for: .tap)
+        case .empty: tapMenu?.session.tapOnEmptyMenu()
+        // Without a context menu the inner button has opened its own menu.
+        case .open: if hasContextMenu { tapMenu?.handleTap() }
+        }
+    }
+
+    // MARK: - Tap menu (menu.md)
+
+    private var tapMenu: TapMenuBinder?
+    private var tapMenuCancellable: AnyCancellable?
+
+    /// `UIButton.menu` opens as the touch goes down and would swallow the
+    /// long press: with a `contextMenu` the tap presents the menu instead.
+    private var hasContextMenu: Bool { viewModel?.contextMenuProps != nil }
+
+    func installTapMenu(_ binder: TapMenuBinder) {
+        tapMenu = binder
+        button.session = binder.session
+        observeTapMenu()
+    }
+
+    /// The button's menu exists from the start and follows the variables, so
+    /// VoiceOver announces and opens it without a touch before.
+    private func observeTapMenu() {
+        guard tapMenu != nil, let viewModel else { return }
+        tapMenuCancellable = viewModel.variablesChanged
+            .receiveOnMain()
+            .sink { [weak self] _ in self?.refreshTapMenu() }
+        refreshTapMenu()
+    }
+
+    func refreshTapMenu() {
+        guard let session = tapMenu?.session else { return }
+        if !hasContextMenu, case .open = session.state {
+            if button.menu == nil {
+                button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak session] completion in
+                    completion(session?.makeElements() ?? [])
+                }])
+            }
+            button.showsMenuAsPrimaryAction = true
+        } else if button.menu != nil || button.showsMenuAsPrimaryAction {
+            button.showsMenuAsPrimaryAction = false
+            button.menu = nil
+        }
+    }
+
+    /// Conditions that follow no variable (a camera, the time) are current
+    /// when a touch starts; asking again changes nothing.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        if hit != nil { refreshTapMenu() }
+        return hit
     }
 
     override func applyStyle(
@@ -217,6 +271,7 @@ extension CButtonView: StreamingUpdatable {
               ) else { return nil }
 
         self.viewModel = vm
+        observeTapMenu()
         bindStyle(vm.style, animation: vm.animation)
         bindProperties(vm.propertiesWithVariables)
         return vm

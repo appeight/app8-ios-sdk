@@ -29,6 +29,8 @@ extension DSL.Model {
             var accessibility: DSL.Model.Accessibility? { get }
             /// Long-press context menu. Default nil; `Content<P,S>` provides it.
             var contextMenu: DSL.Model.ContextMenu? { get }
+            /// Tap menu. Default nil; `Content<P,S>` provides it.
+            var menu: DSL.Model.Menu? { get }
             /// `properties.isHidden` (boolean as "true"/"false", or an
             /// expression), read for every component type. Default nil.
             /// The wrapped form `{ value, animation }` contributes its `value`.
@@ -102,6 +104,7 @@ extension DSL.Model.Component.EntityContent {
     var interaction: DSL.Model.Interaction? { nil }
     var accessibility: DSL.Model.Accessibility? { nil }
     var contextMenu: DSL.Model.ContextMenu? { nil }
+    var menu: DSL.Model.Menu? { nil }
     var hiddenFlag: String? { nil }
     var hiddenAnimation: DSL.Model.Animation? { nil }
 }

@@ -75,16 +75,27 @@ final class PhotoCapture: NSObject {
 
     private var cameraHardware: Bool { UIImagePickerController.isSourceTypeAvailable(.camera) }
 
+    /// Whether `cameraOrLibrary` offers the camera: the device has one, or
+    /// (simulator only) `APP8_SIMULATOR_CAMERA_IMAGE` stands in for it.
+    static var cameraAvailable: Bool {
+        UIImagePickerController.isSourceTypeAvailable(.camera) || simulatorImagePath != nil
+    }
+
     /// Simulator only: `APP8_SIMULATOR_CAMERA_IMAGE=<file>` stands in for the
     /// camera, whose simulated preview takes no pictures (tests and demos),
     /// after the permission check. Ignored on devices.
-    private var simulatorImage: UIImage? {
+    private static var simulatorImagePath: String? {
         #if targetEnvironment(simulator)
-        if let path = ProcessInfo.processInfo.environment["APP8_SIMULATOR_CAMERA_IMAGE"], !path.isEmpty {
-            return UIImage(contentsOfFile: path)
+        if let path = ProcessInfo.processInfo.environment["APP8_SIMULATOR_CAMERA_IMAGE"], !path.isEmpty,
+           FileManager.default.fileExists(atPath: path) {
+            return path
         }
         #endif
         return nil
+    }
+
+    private var simulatorImage: UIImage? {
+        Self.simulatorImagePath.flatMap { UIImage(contentsOfFile: $0) }
     }
 
     private func showChooser() {

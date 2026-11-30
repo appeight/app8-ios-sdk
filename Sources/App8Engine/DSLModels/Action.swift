@@ -157,6 +157,10 @@ extension DSL.Model {
         var maxDimension: AnyCodableValue?
         /// capturePhoto: JPEG quality (default 0.8, 0.1…1).
         var quality: AnyCodableValue?
+        /// capturePhoto: `hands`, `faces` or `salient` — the subject the crop
+        /// centres on, returned as `photo.focusX` / `focusY`. Any JSON value
+        /// decodes; one that is not a known name is ignored.
+        var subject: AnyCodableValue?
         /// capturePhoto: chooser texts `camera`, `library`, `cancel` (expressions).
         var labels: [String: String]?
         /// capturePhoto: runs when the user closes the camera, library or chooser.
