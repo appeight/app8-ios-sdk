@@ -699,13 +699,55 @@ class CView: App8BaseView<DSL.Model.Component.View.C>, CViewProtocol, StreamingU
 
 extension CView: UIGestureRecognizerDelegate {
     /// Only the `gestures.pan` binding recognizers set `self` as delegate, so
-    /// this applies to them alone: let them recognize alongside the action tap,
-    /// long-press, and any ancestor gestures.
+    /// this applies to them alone.
+    ///
+    /// The pan owns the drag it starts. It recognizes alongside this view's
+    /// own action tap and long press (and its own tap-to-set), never alongside
+    /// an ancestor's pan: a scroll view, a pager, the navigation stack's back
+    /// swipe (iOS 26's full-width content swipe and the edge swipe) all wait
+    /// for it to fail. Before, a horizontal drag on a compare split also
+    /// started the back swipe and slid the screen away under the finger.
     func gestureRecognizer(
         _ gestureRecognizer: UIGestureRecognizer,
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
-        return true
+        return otherGestureRecognizer.view === self
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard gestureRecognizer === panBindingGesture,
+              otherGestureRecognizer is UIPanGestureRecognizer,
+              let other = otherGestureRecognizer.view, other !== self else { return false }
+        return isDescendant(of: other)
+    }
+
+    /// A pan that binds one axis only (`locationX`, `translationX`,
+    /// `velocityX`, or the Y set) begins only for a drag along that axis, so a
+    /// vertical drag over a horizontal compare split still scrolls the screen.
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === panBindingGesture, let g = gestureRecognizer as? UIPanGestureRecognizer,
+              let axis = viewModel?.component.gestures?.pan.flatMap(Self.panAxis) else {
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
+        let v = g.velocity(in: self)
+        switch axis {
+        case .horizontal: return abs(v.x) >= abs(v.y)
+        case .vertical: return abs(v.y) >= abs(v.x)
+        }
+    }
+
+    enum PanAxis { case horizontal, vertical }
+
+    /// The one axis a pan binds, or nil when it binds both (or neither).
+    nonisolated static func panAxis(_ pan: DSL.Model.Gestures.Pan) -> PanAxis? {
+        let x = pan.translationX != nil || pan.velocityX != nil || pan.locationX != nil
+        let y = pan.translationY != nil || pan.velocityY != nil || pan.locationY != nil
+        if x && !y { return .horizontal }
+        if y && !x { return .vertical }
+        return nil
     }
 }
 

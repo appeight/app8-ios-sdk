@@ -64,6 +64,21 @@ func gesturesPanPartialBindings() throws {
 }
 
 @Test
+func gesturesPanAxisFollowsItsBindings() throws {
+    func pan(_ body: String) throws -> DSL.Model.Gestures.Pan {
+        let json = """
+        { "id": "v", "type": "view", "content": { "gestures": { "pan": \(body) } } }
+        """
+        return try #require(try decodeComponent(json, as: DSL.Model.Component.View.C.self).gestures?.pan)
+    }
+    // A compare split binds x only: it begins for horizontal drags and leaves vertical ones to the scroll view.
+    #expect(CView.panAxis(try pan(#"{ "locationX": "x" }"#)) == .horizontal)
+    #expect(CView.panAxis(try pan(#"{ "translationX": "tx", "velocityX": "vx" }"#)) == .horizontal)
+    #expect(CView.panAxis(try pan(#"{ "locationY": "y" }"#)) == .vertical)
+    #expect(CView.panAxis(try pan(#"{ "locationX": "x", "locationY": "y" }"#)) == nil)
+}
+
+@Test
 func gesturesAbsentByDefault() throws {
     let json = """
     { "id": "v", "type": "view", "content": { "properties": {} } }
