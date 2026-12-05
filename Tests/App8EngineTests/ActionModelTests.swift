@@ -68,8 +68,8 @@ func showAlertActionWithFollowUp() throws {
     }
     """
     let action = try decodeAction(json)
-    #expect(action.alertActions?[0].action?.type == .updateVariable)
-    #expect(action.alertActions?[0].action?.variableName == "confirmed")
+    #expect(action.alertActions?[0].actions.first?.type == .updateVariable)
+    #expect(action.alertActions?[0].actions.first?.variableName == "confirmed")
 }
 
 // MARK: - haptic Action

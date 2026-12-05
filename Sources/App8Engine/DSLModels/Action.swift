@@ -173,8 +173,24 @@ extension DSL.Model {
         struct AlertAction: Decodable, Sendable {
             let title: String
             let style: AlertActionStyle?
-            /// Action to execute when this alert button is tapped
-            let action: Action?
+            /// Actions to run, in order, when this alert button is tapped:
+            /// `action` is one action or a list, like every other trigger.
+            /// A list used to fail to decode, so a button with several
+            /// actions did nothing.
+            let actions: [Action]
+
+            enum CodingKeys: String, CodingKey { case title, style, action }
+
+            init(from decoder: any Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                title = try c.decode(String.self, forKey: .title)
+                style = try c.decodeIfPresent(AlertActionStyle.self, forKey: .style)
+                if let list = try? c.decodeIfPresent([Action].self, forKey: .action) {
+                    actions = list
+                } else {
+                    actions = try c.decodeIfPresent(Action.self, forKey: .action).map { [$0] } ?? []
+                }
+            }
 
             enum AlertActionStyle: String, Decodable, Sendable {
                 case `default`, cancel, destructive

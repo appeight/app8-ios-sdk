@@ -1175,7 +1175,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                     default: style = .default
                     }
                     alert.addAction(UIAlertAction(title: alertAction.title, style: style) { [weak self] _ in
-                        if let followUp = alertAction.action {
+                        for followUp in alertAction.actions {
                             self?.executeAction(followUp)
                         }
                     })
