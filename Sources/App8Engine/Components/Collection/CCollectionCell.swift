@@ -17,6 +17,16 @@ final class CCollectionCell: UICollectionViewCell {
     /// Whether this cell should self-size its width (horizontal collections with estimatedItemWidth)
     var selfSizesWidth = false
 
+    /// `flow` collections: the cell hugs its content's width and height,
+    /// its width capped at the line width (collections.md, "Flow").
+    struct FlowSizing {
+        /// The line's width (nil before the collection has a width).
+        let lineWidth: () -> CGFloat?
+        /// `itemHeight`: the height is fixed, only the width self-sizes.
+        let fixedHeight: CGFloat?
+    }
+    var flowSizing: FlowSizing?
+
     /// Self-sizing rows (grid sections, and vertical sections of a mixed
     /// layout as rows of one): given this cell's index path and natural
     /// height, the height of its row (the tallest natural height among the
@@ -52,6 +62,12 @@ final class CCollectionCell: UICollectionViewCell {
     override func preferredLayoutAttributesFitting(
         _ layoutAttributes: UICollectionViewLayoutAttributes
     ) -> UICollectionViewLayoutAttributes {
+        if flowSizing != nil {
+            let size = flowNaturalSize(proposed: layoutAttributes.size)
+            reportedSize = size
+            layoutAttributes.frame.size = size
+            return layoutAttributes
+        }
         // Lay out at the width the layout grants (vertical lists and grids),
         // so multi-line labels wrap at their final width before measuring.
         if !selfSizesWidth, abs(bounds.width - layoutAttributes.size.width) > 0.5 {
@@ -99,6 +115,47 @@ final class CCollectionCell: UICollectionViewCell {
         )
     }
 
+    /// A flow item's size: its content's fitting width (capped at the line
+    /// width, then measured for its height there) and height.
+    private func flowNaturalSize(proposed: CGSize) -> CGSize {
+        guard let flowSizing else { return proposed }
+        let line = flowSizing.lineWidth() ?? .greatestFiniteMagnitude
+        // Lay out at the line width first, so a wrapping label settles its
+        // wrap against the line, not against the estimated item width.
+        let layoutWidth = line < .greatestFiniteMagnitude / 2 ? line : max(bounds.width, proposed.width)
+        let original = bounds
+        defer {
+            // Back to the frame the layout gave it (a live cell measured for
+            // `needsRemeasure` must not stay at the line width).
+            if bounds != original {
+                bounds = original
+                setNeedsLayout()
+                layoutIfNeeded()
+            }
+        }
+        if abs(bounds.width - layoutWidth) > 0.5 { bounds.size.width = layoutWidth }
+        if let fixed = flowSizing.fixedHeight, abs(bounds.height - fixed) > 0.5 { bounds.size.height = fixed }
+        setNeedsLayout()
+        layoutIfNeeded()
+        contentView.settleWrappingLabels()
+        let fixed = flowSizing.fixedHeight
+        var size = contentView.systemLayoutSizeFitting(
+            CGSize(width: 0, height: fixed ?? 0),
+            withHorizontalFittingPriority: .fittingSizeLevel,
+            verticalFittingPriority: fixed == nil ? .fittingSizeLevel : .required
+        )
+        if size.width > line {
+            size = contentView.systemLayoutSizeFitting(
+                CGSize(width: line, height: fixed ?? 0),
+                withHorizontalFittingPriority: .required,
+                verticalFittingPriority: fixed == nil ? .fittingSizeLevel : .required
+            )
+            size.width = line
+        }
+        if let fixed { size.height = fixed }
+        return CGSize(width: ceil(size.width), height: ceil(size.height))
+    }
+
     /// Natural height at `width` of an off-screen (sizing) cell.
     func measureNaturalHeight(width: CGFloat) -> CGFloat {
         if bounds.width != width { frame.size.width = width }
@@ -124,6 +181,10 @@ final class CCollectionCell: UICollectionViewCell {
     /// reported (its expressions bound after the measurement).
     func needsRemeasure() -> Bool {
         guard let reported = reportedSize else { return false }
+        if flowSizing != nil {
+            let size = flowNaturalSize(proposed: reported)
+            return abs(size.width - reported.width) > 0.5 || abs(size.height - reported.height) > 0.5
+        }
         layoutIfNeeded()
         contentView.settleWrappingLabels()
         let size = fittingSize(width: reported.width, height: reported.height)

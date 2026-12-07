@@ -89,6 +89,10 @@ extension DSL.Model.Component.Collection {
         let lineSpacing: CGFloat?
         let contentInsets: EdgeInsets?
 
+        /// `flow`: where each line sits: "leading" | "center" | "trailing"
+        /// (collections.md, "Flow"). Since 0.7.25.
+        let lineAlignment: String?
+
         // Grid specific
         let columns: Int?
         let minItemWidth: CGFloat?
@@ -121,7 +125,7 @@ extension DSL.Model.Component.Collection {
         let currentPageVariable: String?  // Plain variable name (e.g. "currentPage") to update with current page index
 
         private enum CodingKeys: String, CodingKey {
-            case type, itemSpacing, lineSpacing, contentInsets, columns, minItemWidth, rows
+            case type, itemSpacing, lineSpacing, lineAlignment, contentInsets, columns, minItemWidth, rows
             case itemWidthValue = "itemWidth"
             case itemHeightValue = "itemHeight"
             case aspectRatio, estimatedItemHeight, estimatedItemWidth, separatorStyle, pagingEnabled
@@ -151,6 +155,8 @@ extension DSL.Model.Component.Collection {
 
         enum LayoutType: String, Decodable, Sendable {
             case vertical, horizontal, grid
+            /// Items as wide as their content, wrapped into lines. Since 0.7.25.
+            case flow
         }
 
         enum SeparatorStyle: String, Decodable, Sendable {

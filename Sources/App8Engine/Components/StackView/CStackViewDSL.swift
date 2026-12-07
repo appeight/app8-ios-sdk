@@ -32,6 +32,17 @@ extension DSL.Model.Component {
             /// Corner radius for the background
             private(set) var cornerRadius: CGFloat?
 
+            /// Horizontal stacks: start a new line when the next child does not
+            /// fit (stack-view.md, "Wrapping"). Since 0.7.25.
+            private(set) var wrap: Bool?
+
+            /// Wrapping stacks: points between lines (default: `spacing`).
+            private(set) var lineSpacing: CGFloat?
+
+            /// Wrapping stacks: where each line sits along the axis:
+            /// "leading" | "center" | "trailing" (default: "leading").
+            private(set) var lineAlignment: String?
+
             static func decode<CodingKeys: CodingKey>(fromContainer container: KeyedDecodingContainer<CodingKeys>, key: CodingKeys) throws -> Self {
                 if container.contains(key) {
                     return try container.decode(Self.self, forKey: key)

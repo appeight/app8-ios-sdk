@@ -451,7 +451,8 @@ class App8BaseView<Content: DSL.Model.Component.EntityContent>: UIView, App8Base
     open func makeConstraints(from layout: DSL.Model.Layout?, in superview: UIView) -> [NSLayoutConstraint] {
         // UIStackView manages position for arranged subviews; position constraints conflict with it.
         // Only apply size constraints (width/height) when the superview is a UIStackView.
-        if superview is UIStackView {
+        // A wrapping stack's flow container arranges its children the same way.
+        if superview is UIStackView || superview is FlowContainerView {
             var constraints: [NSLayoutConstraint] = []
             if let w = layout?.width { constraints += makeWidthConstraints(w, in: superview) }
             if let h = layout?.height { constraints += makeHeightConstraints(h, in: superview) }
@@ -492,6 +493,13 @@ class App8BaseView<Content: DSL.Model.Component.EntityContent>: UIView, App8Base
                         if c.type == mainAxis, to == mainAxis {
                             made.priority = .stackRelativeDimension
                         }
+                    }
+                    // A wrapping stack is as tall as its lines: a child's height
+                    // relative to it is circular in the same way. (A width
+                    // relative to it holds: the container measures it.)
+                    if targetView === superview, made.priority == .required,
+                       superview is FlowContainerView, c.type == .height, to == .height {
+                        made.priority = .stackRelativeDimension
                     }
                     constraints.append(made)
                 }

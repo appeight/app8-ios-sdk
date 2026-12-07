@@ -50,4 +50,23 @@ class CStackViewViewModel: CBaseViewModel<DSL.Model.Component.StackView.C> {
         default: return .fill
         }
     }
+
+    // MARK: - Wrapping (stack-view.md, "Wrapping")
+
+    /// `wrap: true` on a horizontal stack (a vertical stack ignores it).
+    var wraps: Bool {
+        currentProperties.wrap == true && stackAxis == .horizontal
+    }
+
+    var flowLineSpacing: CGFloat {
+        currentProperties.lineSpacing ?? currentProperties.spacing ?? 0
+    }
+
+    var flowLineAlignment: FlowLineAlignment {
+        FlowLineAlignment(currentProperties.lineAlignment)
+    }
+
+    var flowItemAlignment: FlowItemAlignment {
+        FlowItemAlignment(currentProperties.alignment)
+    }
 }

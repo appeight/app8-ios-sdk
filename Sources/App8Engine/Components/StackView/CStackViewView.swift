@@ -15,7 +15,76 @@ class CStackViewView: App8BaseView<DSL.Model.Component.StackView.C>, CViewProtoc
 
     private let stackView = UIStackView()
 
-    override var intrinsicContentSource: UIView? { stackView }
+    /// `wrap: true` on a horizontal stack: the children live in a flow
+    /// container instead of `stackView` (stack-view.md, "Wrapping").
+    private(set) var flowView: FlowContainerView?
+    /// `width <= superview.width` while wrapping (never wider than its container).
+    private var flowWidthCap: NSLayoutConstraint?
+
+    override var intrinsicContentSource: UIView? { flowView ?? stackView }
+
+    /// The view holding the children.
+    private var arrangedHost: UIView { flowView ?? stackView }
+
+    private var arrangedChildren: [UIView] { flowView?.arrangedSubviews ?? stackView.arrangedSubviews }
+
+    private func addArranged(_ view: UIView) {
+        if let flowView { flowView.addArrangedSubview(view) } else { stackView.addArrangedSubview(view) }
+    }
+
+    private func insertArranged(_ view: UIView, at index: Int) {
+        if let flowView { flowView.insertArrangedSubview(view, at: index) } else { stackView.insertArrangedSubview(view, at: index) }
+    }
+
+    private func removeArranged(_ view: UIView) {
+        if let flowView { flowView.removeArrangedSubview(view) } else { stackView.removeArrangedSubview(view) }
+        view.removeFromSuperview()
+    }
+
+    /// Puts the children in a flow container (`wrap`) or back in the stack
+    /// view, moving the ones already built.
+    private func installArrangement(wraps: Bool) {
+        guard wraps != (flowView != nil) else { return }
+        let children = arrangedChildren
+        children.forEach { removeArrangedKeepingView($0) }
+        if wraps {
+            let flow = FlowContainerView()
+            stackView.removeFromSuperview()
+            contentView.addSubview(flow)
+            flow.cMakeEqualToSuperview()
+            flowView = flow
+        } else {
+            flowView?.removeFromSuperview()
+            flowView = nil
+            contentView.addSubview(stackView)
+            stackView.cMakeEqualToSuperview()
+        }
+        children.forEach { addArranged($0) }
+        updateFlowWidthCap()
+    }
+
+    private func removeArrangedKeepingView(_ view: UIView) {
+        if let flowView { flowView.removeArrangedSubview(view) } else { stackView.removeArrangedSubview(view) }
+    }
+
+    /// A wrapping stack without a width from its layout is as wide as its
+    /// items on one line, never wider than its container.
+    private func updateFlowWidthCap() {
+        flowWidthCap?.isActive = false
+        flowWidthCap = nil
+        guard flowView != nil, let superview, !(superview is UIStackView), !(superview is FlowContainerView) else { return }
+        let cap = widthAnchor.constraint(lessThanOrEqualTo: superview.widthAnchor)
+        cap.priority = UILayoutPriority(999)
+        cap.isActive = true
+        flowWidthCap = cap
+    }
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        // The cap is relative to the superview: moved (a deferred swap, a
+        // streaming replace), it is made again against the new one.
+        updateFlowWidthCap()
+    }
 
     private lazy var dynamicBackgroundView: UIView = {
         let view = UIView()
@@ -48,6 +117,7 @@ class CStackViewView: App8BaseView<DSL.Model.Component.StackView.C>, CViewProtoc
             keyboardService: viewModel.service.context.keyboardService,
             animated: animated
         )
+        installArrangement(wraps: viewModel.wraps)
         bindStyle(viewModel.style, animation: viewModel.animation)
         viewModel.style
             .map { $0?.layoutMargins }
@@ -117,6 +187,12 @@ class CStackViewView: App8BaseView<DSL.Model.Component.StackView.C>, CViewProtoc
         stackView.alignment = viewModel.stackAlignment
         stackView.distribution = viewModel.stackDistribution
         stackView.spacing = viewModel.currentProperties.spacing ?? 0
+        if let flowView {
+            flowView.spacing = viewModel.currentProperties.spacing ?? 0
+            flowView.lineSpacing = viewModel.flowLineSpacing
+            flowView.itemAlignment = viewModel.flowItemAlignment
+            flowView.lineAlignment = viewModel.flowLineAlignment
+        }
         applyLayoutMargins(viewModel.currentStyle?.layoutMargins)
         applyCornerClipping(viewModel.cornerRadius)
     }
@@ -126,6 +202,7 @@ class CStackViewView: App8BaseView<DSL.Model.Component.StackView.C>, CViewProtoc
     /// the whole frame. The safe area never adds to them.
     private func applyLayoutMargins(_ margins: DSL.Model.Style.View.LayoutMargins?) {
         let insets = margins?.directional ?? .zero
+        flowView?.contentInsets = insets
         stackView.insetsLayoutMarginsFromSafeArea = false
         guard stackView.directionalLayoutMargins != insets || stackView.isLayoutMarginsRelativeArrangement != (insets != .zero) else { return }
         stackView.directionalLayoutMargins = insets
@@ -156,17 +233,14 @@ class CStackViewView: App8BaseView<DSL.Model.Component.StackView.C>, CViewProtoc
     }
 
     private func configureContent(viewModel: CStackViewViewModel, animated: Bool = false) {
-        stackView.arrangedSubviews.forEach {
-            stackView.removeArrangedSubview($0)
-            $0.removeFromSuperview()
-        }
+        arrangedChildren.forEach { removeArranged($0) }
 
         let queue = DeferredBuildQueue.shared
         viewModel.component.children.forEach { child in
             if let deferral = child.deferral, queue.defersNow {
                 // Deferred section: a placeholder now, the child once the
                 // screen is on screen.
-                let placeholder = DeferredPlaceholderView(deferral: deferral, axis: stackView.axis)
+                let placeholder = DeferredPlaceholderView(deferral: deferral, axis: viewModel.stackAxis)
                 // A section that will be hidden holds no space (its own
                 // variables don't exist yet: read in the stack's scope).
                 if let flag = child.asEntity().flatMap({ $0.content.hiddenFlag })?.trimmingCharacters(in: .whitespaces), !flag.isEmpty {
@@ -174,16 +248,20 @@ class CStackViewView: App8BaseView<DSL.Model.Component.StackView.C>, CViewProtoc
                         ? viewModel.resolvePropertyToBool(flag) ?? false
                         : flag.lowercased() == "true" || flag == "1"
                 }
-                stackView.addArrangedSubview(placeholder)
+                addArranged(placeholder)
                 queue.enqueue(anchor: placeholder) { [weak self, weak viewModel, weak placeholder] in
                     guard let self, let viewModel, let placeholder else { return }
                     let result = viewModel.service.renderComponent(
                         child.withoutDeferral(),
-                        superview: self.stackView,
+                        superview: self.arrangedHost,
                         parentPath: viewModel.componentPath,
                         parentVariableStore: viewModel.variableStore
                     )
-                    self.stackView.swapInDeferred(result.view, for: placeholder)
+                    if let flowView = self.flowView {
+                        flowView.swapInDeferred(result.view, for: placeholder)
+                    } else {
+                        self.stackView.swapInDeferred(result.view, for: placeholder)
+                    }
                     if let currentState = viewModel.currentStateName {
                         viewModel.forceReapplyState(currentState)
                     }
@@ -192,11 +270,11 @@ class CStackViewView: App8BaseView<DSL.Model.Component.StackView.C>, CViewProtoc
             }
             let result = viewModel.service.renderComponent(
                 child.withoutDeferral(),
-                superview: stackView,
+                superview: arrangedHost,
                 parentPath: viewModel.componentPath,
                 parentVariableStore: viewModel.variableStore
             )
-            stackView.addArrangedSubview(result.view)
+            addArranged(result.view)
         }
 
         // Re-apply current state to propagate childStates now that children exist.
@@ -282,13 +360,14 @@ extension CStackViewView: StreamingUpdatable {
         self.viewModel?.cancelEventTriggers()
         self.viewModel = vm
 
+        installArrangement(wraps: vm.wraps)
         bindStyle(vm.style, animation: vm.animation)
         bindDynamicBackgroundColor(viewModel: vm)
         bindProperties(vm.propertiesWithVariables)
 
         // Diff children against existing arranged subviews.
         let newChildren = vm.component.children
-        let existingViews = stackView.arrangedSubviews
+        let existingViews = arrangedChildren
 
         for (index, child) in newChildren.enumerated() {
             let childPath = vm.componentPath + "." + child.id
@@ -302,29 +381,25 @@ extension CStackViewView: StreamingUpdatable {
             } else if index < existingViews.count {
                 // Type mismatch or non-updatable — replace.
                 let old = existingViews[index]
-                stackView.removeArrangedSubview(old)
-                old.removeFromSuperview()
+                removeArranged(old)
                 let result = service.renderComponent(
-                    child, superview: stackView,
+                    child, superview: arrangedHost,
                     parentPath: vm.componentPath,
                     parentVariableStore: vm.variableStore
                 )
-                stackView.insertArrangedSubview(result.view, at: index)
+                insertArranged(result.view, at: index)
             } else {
                 let result = service.renderComponent(
-                    child, superview: stackView,
+                    child, superview: arrangedHost,
                     parentPath: vm.componentPath,
                     parentVariableStore: vm.variableStore
                 )
-                stackView.addArrangedSubview(result.view)
+                addArranged(result.view)
             }
         }
 
-        while stackView.arrangedSubviews.count > newChildren.count {
-            if let last = stackView.arrangedSubviews.last {
-                stackView.removeArrangedSubview(last)
-                last.removeFromSuperview()
-            }
+        while arrangedChildren.count > newChildren.count {
+            if let last = arrangedChildren.last { removeArranged(last) }
         }
 
         // Re-apply current state to propagate childStates now that children exist.
