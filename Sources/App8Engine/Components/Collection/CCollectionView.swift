@@ -346,7 +346,53 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             return createHorizontalLayout(config: layoutConfig)
         case .grid:
             return createGridLayout(config: layoutConfig)
+        case .flow:
+            return createFlowLayout(config: layoutConfig)
         }
+    }
+
+    // MARK: - Flow (collections.md, "Flow")
+
+    /// True for `layout.type: "flow"`: cells hug their content, capped at the line width.
+    private var isFlow: Bool { viewModel?.component.properties.layout?.type == .flow }
+
+    /// The width of a flow line: the collection's width minus the left and
+    /// right insets (nil before the collection has a width).
+    private func flowLineWidth() -> CGFloat? {
+        let width = collectionView.bounds.width
+        guard width > 0 else { return nil }
+        let insets = viewModel?.component.properties.layout?.contentInsets
+        return max(1, width - (insets?.left ?? 0) - (insets?.right ?? 0))
+    }
+
+    /// One compositional section per data section: horizontal groups (the
+    /// lines) of `.estimated`-width items; see `FlowCompositionalLayout`.
+    private func createFlowLayout(config: DSL.Model.Component.Collection.Layout) -> UICollectionViewCompositionalLayout {
+        cellsSelfSizeWidth = false
+        let itemSpacing = config.itemSpacing ?? 0
+        let lineSpacing = config.lineSpacing ?? itemSpacing
+        let estimatedWidth = config.estimatedItemWidth ?? 80
+        let heightDimension: NSCollectionLayoutDimension = config.itemHeight.map { .absolute($0) }
+            ?? .estimated(config.estimatedItemHeight ?? 36)
+        let insets = config.contentInsets
+        let layout = FlowCompositionalLayout(sectionProvider: { [weak self] sectionIndex, _ in
+            let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: .estimated(estimatedWidth), heightDimension: heightDimension))
+            let group = NSCollectionLayoutGroup.horizontal(
+                layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: heightDimension),
+                subitems: [item]
+            )
+            group.interItemSpacing = .fixed(itemSpacing)
+            let section = NSCollectionLayoutSection(group: group)
+            section.interGroupSpacing = lineSpacing
+            // Top is the collection view's contentInset, as in the other layouts.
+            section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: insets?.left ?? 0, bottom: insets?.bottom ?? 0, trailing: insets?.right ?? 0)
+            self?.addSectionHeader(to: section, sectionIndex: sectionIndex)
+            return section
+        })
+        layout.lineAlignment = FlowLineAlignment(config.lineAlignment)
+        layout.leadingInset = insets?.left ?? 0
+        layout.trailingInset = insets?.right ?? 0
+        return layout
     }
 
     private func createVerticalListLayout(config: DSL.Model.Component.Collection.Layout? = nil) -> UICollectionViewCompositionalLayout {
@@ -1425,9 +1471,23 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
                     let itemCount = newSections.reduce(0) { $0 + $1.items.count }
                     let estimatedItemHeight: CGFloat = layoutConfig?.itemHeight ?? layoutConfig?.estimatedItemHeight ?? 44
                     let isGrid = layoutConfig?.type == .grid
-                    // A grid stacks rows of `columns` items, separated by `lineSpacing`.
-                    let rows = isGrid ? Int(ceil(Double(itemCount) / Double(max(1, layoutConfig?.columns ?? 2)))) : itemCount
-                    let spacing: CGFloat = isGrid ? (layoutConfig?.lineSpacing ?? 0) : (layoutConfig?.itemSpacing ?? 0)
+                    let isFlow = layoutConfig?.type == .flow
+                    // A grid stacks rows of `columns` items, separated by `lineSpacing`;
+                    // a flow as many lines as its estimated item widths fill.
+                    let rows: Int
+                    if isGrid {
+                        rows = Int(ceil(Double(itemCount) / Double(max(1, layoutConfig?.columns ?? 2))))
+                    } else if isFlow {
+                        let line = self.flowLineWidth() ?? (self.window?.bounds.width ?? UIScreen.main.bounds.width)
+                        let perItem = (layoutConfig?.estimatedItemWidth ?? 80) + (layoutConfig?.itemSpacing ?? 0)
+                        let perLine = max(1, Int(((line + (layoutConfig?.itemSpacing ?? 0)) / max(1, perItem)).rounded(.down)))
+                        rows = itemCount == 0 ? 0 : (itemCount + perLine - 1) / perLine
+                    } else {
+                        rows = itemCount
+                    }
+                    let spacing: CGFloat = isGrid ? (layoutConfig?.lineSpacing ?? 0)
+                        : isFlow ? (layoutConfig?.lineSpacing ?? layoutConfig?.itemSpacing ?? 0)
+                        : (layoutConfig?.itemSpacing ?? 0)
                     let insetsHeight: CGFloat = (layoutConfig?.contentInsets?.top ?? 0) + (layoutConfig?.contentInsets?.bottom ?? 0)
                     let itemsHeight: CGFloat = CGFloat(rows) * estimatedItemHeight
                     let gapsHeight: CGFloat = CGFloat(max(0, rows - 1)) * spacing
@@ -1766,6 +1826,12 @@ extension CCollectionView: UICollectionViewDataSource {
             return collectionView.dequeueReusableCell(withReuseIdentifier: CCollectionCell.reuseId, for: indexPath)
         }
         cell.selfSizesWidth = cellsSelfSizeWidth
+        cell.flowSizing = isFlow
+            ? CCollectionCell.FlowSizing(
+                lineWidth: { [weak self] in self?.flowLineWidth() },
+                fixedHeight: viewModel.component.properties.layout?.itemHeight
+            )
+            : nil
         cell.gridRowHeight = selfSizingGridColumns(inSection: indexPath.section) != nil
             ? { [weak self] indexPath, natural, width in self?.gridRowHeight(at: indexPath, natural: natural, width: width) ?? natural }
             : nil
@@ -1839,7 +1905,7 @@ extension CCollectionView: UICollectionViewDataSource {
             // createMixedSectionsLayout: sectionLayouts[key] → defaultSectionLayout.
             let key = sections[safe: section]?.key
             config = key.flatMap { props.sectionLayouts?[$0] } ?? props.defaultSectionLayout
-        case .horizontal:
+        case .horizontal, .flow:
             config = nil
         }
         if props.layout?.type == nil || props.layout?.type == .vertical, usesMixedSectionsLayout,
