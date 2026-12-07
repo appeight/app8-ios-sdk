@@ -188,7 +188,9 @@ extension DSL.Model {
             enum BadgePlacement: String, Decodable, Sendable { case corner, inline }
 
             var variant: Variant = .system
-            /// `glass` (default), `solid`, or the id of a fill / material style.
+            /// `glass` (default), `solid`, `edgeEffect` (since 0.7.24: no fill,
+            /// the bottom scroll-edge effect), a hex colour, or the id of a
+            /// fill / material style.
             var background: String = "glass"
             var selection: Selection = .capsule
             var text: AnyCodableValue?
@@ -220,6 +222,19 @@ extension DSL.Model {
             /// (tab-bar-screen.md, "Flat bars"). Glass stays the system bar.
             var isEngineDrawn: Bool { isCustom && (shape == .edge || background != "glass") }
             var isEdge: Bool { isCustom && shape == .edge }
+
+            /// `background: "edgeEffect"` (since 0.7.24): no fill; the items
+            /// sit over the platform's bottom scroll-edge effect, automatic style.
+            var usesEdgeEffect: Bool { background == "edgeEffect" }
+            /// `background` names a fill / material style entity (not one of
+            /// the keywords or a hex colour).
+            var backgroundStyleId: String? {
+                ["glass", "solid", "edgeEffect"].contains(background) || background.hasPrefix("#") ? nil : background
+            }
+            /// The bar follows the tab bar screen's `style.glassAppearance`:
+            /// its glass and its default label colours. A solid, hex or style
+            /// background is the author's own and keeps the app's appearance.
+            var followsGlassAppearance: Bool { background == "glass" || usesEdgeEffect }
 
             /// An engine-drawn bar's exact height: `height`, at least 28
             /// (unset: 49 for a stripe, 62, the iOS 26 platter, when floating).

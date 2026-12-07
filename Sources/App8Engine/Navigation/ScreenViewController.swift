@@ -662,6 +662,7 @@ final class ScreenViewController: BaseViewController {
         applyTopEdgeEffect()
         attachLargeTitleScrollViewIfNeeded()
         bottomBar?.layoutPass(content: rootContainerView)
+        (tabBarController as? TabBarScreenViewController)?.tabScreenDidLayout(self)
     }
 
     /// The large title collapses as the screen's main scroll view scrolls.

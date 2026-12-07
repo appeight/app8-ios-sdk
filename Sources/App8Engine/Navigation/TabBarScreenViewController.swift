@@ -178,6 +178,7 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
             if navigationController === selectedViewController, navigationController.transitionCoordinator == nil {
                 setEdgeStripe(hidden: Self.hidesTabBar(at: viewController, in: navigationController))
             }
+            updateBarEdgeEffect()
         }
 
         NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)
@@ -533,9 +534,15 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
             badge: resolveColor(tabBarContent.badgeColor), badgeText: resolveColor(tabBarContent.badgeTextColor),
             background: background
         )
-        if style.background != "glass", style.background != "solid", !style.background.hasPrefix("#") {
-            // A fill / material style id: drawn by a DSL view behind the items.
-            bar.backgroundStyleId = style.background
+        // A fill / material style id: drawn by a DSL view behind the items.
+        bar.backgroundStyleId = style.backgroundStyleId
+        bar.drawsGlass = style.isEngineDrawn && style.background == "glass"
+        bar.usesEdgeEffect = style.usesEdgeEffect
+        if style.followsGlassAppearance {
+            // The pin reaches the engine-drawn glass and the labels' default
+            // colours (dynamic colours resolve in the bar's interface style),
+            // also inside the system platter.
+            bar.glassAppearance = tabBarContent.style?.glassAppearance ?? .auto
         }
         bar.onSelect = { [weak self] index in
             guard let self, let controllers = self.viewControllers, controllers.indices.contains(index) else { return }
@@ -608,6 +615,87 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
         if view.subviews.last !== bar { view.bringSubviewToFront(bar) }
         if edgeStripeHidden, bar.transform == .identity { bar.transform = edgeStripeOffscreen }
         tabNavigationControllers.values.forEach(applyEdgeInsets(in:))
+        updateBarEdgeEffect()
+    }
+
+    // MARK: - Edge-effect background (barStyle.background "edgeEffect")
+
+    /// The scroll view the bar's edge effect follows (the selected tab's top
+    /// screen's main vertical scroll view).
+    private weak var edgeEffectScrollView: UIScrollView?
+    private var edgeEffectObservations: [NSKeyValueObservation] = []
+    /// iOS 26: the bar as the bottom edge element of that scroll view.
+    private var edgeEffectInteraction: AnyObject?
+
+    /// A tab screen laid out (its scroll views may be new): re-attach.
+    func tabScreenDidLayout(_ screen: ScreenViewController) {
+        guard tabBarContent.barStyle?.usesEdgeEffect == true, edgeStripe != nil else { return }
+        updateBarEdgeEffect()
+    }
+
+    /// `background: "edgeEffect"`: every tab screen's main scroll view gets
+    /// the bottom `UIScrollEdgeEffect` in its automatic style, and the bar is
+    /// the edge element of the selected one's, so the system draws the
+    /// progressive blur under the bar's items (iOS 26). Before iOS 26 the bar
+    /// fades the chrome material in while content is under it. A screen with
+    /// its own `bottomBar` keeps that bar's effect.
+    private func updateBarEdgeEffect() {
+        guard let style = tabBarContent.barStyle, style.usesEdgeEffect, let bar = edgeStripe else { return }
+        var selected: UIScrollView?
+        for nav in tabNavigationControllers.values {
+            guard let screen = nav.topViewController as? ScreenViewController, screen.isViewLoaded,
+                  screen.bottomBar == nil,
+                  let scrollView = ScreenViewController.firstVerticalScrollView(in: screen.view) else { continue }
+            if #available(iOS 26.0, *) {
+                let edge = scrollView.bottomEdgeEffect
+                if edge.style != .automatic { edge.style = .automatic }
+                let hidden = nav === selectedViewController ? edgeStripeHidden : false
+                if edge.isHidden != hidden { edge.isHidden = hidden }
+            }
+            if nav === selectedViewController { selected = scrollView }
+        }
+        if #available(iOS 26.0, *) {
+            let interaction: UIScrollEdgeElementContainerInteraction
+            if let existing = edgeEffectInteraction as? UIScrollEdgeElementContainerInteraction {
+                interaction = existing
+            } else {
+                interaction = UIScrollEdgeElementContainerInteraction()
+                interaction.edge = .bottom
+                bar.addInteraction(interaction)
+                edgeEffectInteraction = interaction
+            }
+            if interaction.scrollView !== selected { interaction.scrollView = selected }
+        }
+        guard selected !== edgeEffectScrollView else { updateBarContentUnder(); return }
+        edgeEffectScrollView = selected
+        edgeEffectObservations = []
+        if #unavailable(iOS 26.0), let selected {
+            edgeEffectObservations = [
+                selected.observe(\.contentOffset, options: []) { [weak self] _, _ in
+                    MainActor.assumeIsolated { self?.updateBarContentUnder() }
+                },
+                selected.observe(\.contentSize, options: []) { [weak self] _, _ in
+                    MainActor.assumeIsolated { self?.updateBarContentUnder() }
+                },
+            ]
+        }
+        updateBarContentUnder()
+    }
+
+    /// The scroll-edge interaction of an `edgeEffect` bar (iOS 26), for tests.
+    var barEdgeEffectInteraction: AnyObject? { edgeEffectInteraction }
+
+    private func updateBarContentUnder() {
+        guard let bar = edgeStripe, bar.usesEdgeEffect else { return }
+        guard let scrollView = edgeEffectScrollView, scrollView.window != nil else { bar.setContentUnder(false); return }
+        let barTop = bar.center.y - bar.bounds.height / 2
+        let contentBottom = scrollView.convert(CGPoint(x: 0, y: scrollView.contentSize.height), to: view).y
+        bar.setContentUnder(Self.contentIsUnderBar(contentBottom: contentBottom, barTop: barTop))
+    }
+
+    /// Content is under the bar when the scroll content's bottom reaches below the bar's top edge.
+    nonisolated static func contentIsUnderBar(contentBottom: CGFloat, barTop: CGFloat) -> Bool {
+        contentBottom > barTop + 0.5
     }
 
     /// Below the bottom edge: the bar (and a stripe's background under the home indicator).
@@ -679,6 +767,7 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
     }
 
     private func syncEdgeStripeToSelectedTab() {
+        defer { if edgeStripe != nil { updateBarEdgeEffect() } }
         guard edgeStripe != nil, let nav = selectedViewController as? UINavigationController,
               let top = nav.topViewController, nav.transitionCoordinator == nil else { return }
         setEdgeStripe(hidden: Self.hidesTabBar(at: top, in: nav))

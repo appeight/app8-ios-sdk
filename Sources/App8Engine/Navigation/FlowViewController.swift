@@ -51,6 +51,7 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
                     unselectedColor: entity.content.unselectedColor,
                     badgeColor: entity.content.badgeColor,
                     badgeTextColor: entity.content.badgeTextColor,
+                    style: entity.content.tabBarStyle,
                     barStyle: entity.content.barStyle,
                     selectionIndicatorColor: entity.content.selectionIndicatorColor
                 ),

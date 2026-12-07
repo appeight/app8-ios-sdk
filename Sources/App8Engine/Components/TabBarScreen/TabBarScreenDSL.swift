@@ -40,6 +40,10 @@ extension DSL.Model.Component {
             /// Platform bar: the selected item's highlight colour (hex with alpha, or an expression). Since 0.7.9.
             let selectionIndicatorColor: String?
 
+            /// `style` (`glassAppearance`): pins the tab bar's glass. Decoded on
+            /// its own key: `style` is the entity's (empty) component style.
+            let tabBarStyle: DSL.Model.TabBarContent.TabBarStyle?
+
             // MARK: - EntityContent conformance
 
             var properties: EmptyProperties { EmptyProperties() }
@@ -66,6 +70,7 @@ extension DSL.Model.Component {
                 case badgeTextColor
                 case barStyle
                 case selectionIndicatorColor
+                case style
             }
 
             init(from decoder: Decoder) throws {
@@ -78,6 +83,7 @@ extension DSL.Model.Component {
                 badgeTextColor = try container.decodeIfPresent(String.self, forKey: .badgeTextColor)
                 barStyle = try? container.decodeIfPresent(DSL.Model.TabBarContent.BarStyle.self, forKey: .barStyle)
                 selectionIndicatorColor = try? container.decodeIfPresent(String.self, forKey: .selectionIndicatorColor)
+                tabBarStyle = (try? container.decodeIfPresent(DSL.Model.TabBarContent.TabBarStyle.self, forKey: .style)) ?? nil
             }
         }
 

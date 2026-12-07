@@ -49,6 +49,30 @@ final class StyledTabBarView: UIView {
     var bottomExtension: CGFloat = 0 {
         didSet { if oldValue != bottomExtension { setNeedsLayout() } }
     }
+    /// An engine-drawn bar with `background: "glass"` (an `edge` stripe):
+    /// the engine draws the glass (iOS 26 Liquid Glass, earlier a thin blur),
+    /// pinned by the tab bar screen's `style.glassAppearance`.
+    var drawsGlass = false
+    /// `style.glassAppearance` of the tab bar screen: pins the drawn glass,
+    /// and (through the bar's interface style) the default label colours.
+    var glassAppearance: DSL.Model.Style.GlassAppearance = .auto {
+        didSet {
+            overrideUserInterfaceStyle = glassAppearance.interfaceStyle
+            glassView?.glassAppearance = glassAppearance
+        }
+    }
+    /// The drawn glass (`drawsGlass`), for tests.
+    private(set) var glassView: MaterialView?
+    /// `background: "edgeEffect"`: no fill. On iOS 26 the tab screen's
+    /// scroll view draws its bottom scroll-edge effect under the bar
+    /// (`UIScrollEdgeElementContainerInteraction`, set up by the tab bar
+    /// controller). Earlier iOS has no scroll-edge effect: the toolbar look
+    /// instead, transparent while the content ends above the bar and the
+    /// chrome material while content is under it (`setContentUnder`).
+    var usesEdgeEffect = false
+    private var contentUnderFill: UIVisualEffectView?
+    /// Below iOS 26 with `usesEdgeEffect`: whether scroll content is under the bar.
+    private(set) var hasContentUnder = false
 
     private(set) var selectedIndex: Int
     /// Fractional index the selection is drawn at (animated).
@@ -129,7 +153,47 @@ final class StyledTabBarView: UIView {
         updateAccessibility()
     }
 
+    /// The glass of an engine-drawn glass bar: one regular glass layer
+    /// (styles.md, "Adaptive glass"), pinned by `glassAppearance`.
+    nonisolated static let glassMaterialJSON = #"[{"id":"tabBarGlass","type":"visualEffect","content":{"glass":"normal"}}]"#
+
+    private func renderGlass() {
+        guard drawsGlass, glassView == nil,
+              let material = try? JSONDecoder().decode(DSL.Model.Style.Material.self, from: Data(Self.glassMaterialJSON.utf8)) else { return }
+        let view = MaterialView()
+        view.update(material: material)
+        view.glassAppearance = glassAppearance
+        view.isUserInteractionEnabled = false
+        view.frame = backgroundView.bounds
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        backgroundView.addSubview(view)
+        glassView = view
+    }
+
+    private func renderEdgeEffectFallback() {
+        guard usesEdgeEffect, contentUnderFill == nil else { return }
+        if #available(iOS 26.0, *) { return }
+        let fill = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+        fill.alpha = hasContentUnder ? 1 : 0
+        fill.isUserInteractionEnabled = false
+        fill.frame = backgroundView.bounds
+        fill.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        backgroundView.addSubview(fill)
+        contentUnderFill = fill
+    }
+
+    /// Below iOS 26, `background: "edgeEffect"`: fades the chrome material in
+    /// while scroll content is under the bar, out when it ends above it.
+    func setContentUnder(_ under: Bool) {
+        guard under != hasContentUnder else { return }
+        hasContentUnder = under
+        guard let fill = contentUnderFill else { return }
+        UIView.animate(withDuration: 0.2) { fill.alpha = under ? 1 : 0 }
+    }
+
     private func render() {
+        renderGlass()
+        renderEdgeEffectFallback()
         let component: DSL.Model.Component.`Any`?
         if let id = backgroundStyleId,
            let entity = service.styleResolver?(id) as? DSL.Model.Style.Material.Entity {
