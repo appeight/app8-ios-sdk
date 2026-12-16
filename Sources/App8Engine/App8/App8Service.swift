@@ -23,7 +23,8 @@ final class App8Service: A8.DataSourceHolder {
         return store
     }()
 
-    /// `{{screen.width}}`, `{{screen.height}}` and `{{screen.safeArea.top}}`: the app's window, in points.
+    /// `{{screen.width}}`, `{{screen.height}}`, `{{screen.safeArea.top}}` and
+    /// `{{screen.sensorHousing.x}}`: the app's window, in points.
     /// An app variable with the same name takes its place.
     private static let screenVariable = "screen"
     @MainActor private var screenSize: CGSize = .zero
@@ -32,7 +33,8 @@ final class App8Service: A8.DataSourceHolder {
 
     private static func screenValue(_ size: CGSize, _ insets: UIEdgeInsets) -> [String: Any] {
         ["width": Double(size.width), "height": Double(size.height),
-         "safeArea": ["top": Double(insets.top), "bottom": Double(insets.bottom), "left": Double(insets.left), "right": Double(insets.right)]]
+         "safeArea": ["top": Double(insets.top), "bottom": Double(insets.bottom), "left": Double(insets.left), "right": Double(insets.right)],
+         "sensorHousing": SensorHousing.value(size: size, safeTop: insets.top)]
     }
 
     /// The window changed size (rotation, split view), or its safe area is known now.
