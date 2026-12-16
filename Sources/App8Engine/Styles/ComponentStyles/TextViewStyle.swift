@@ -31,12 +31,15 @@ extension DSL.Model.Style {
         }
 
         /// Uses self's properties where present, falling back to `base`.
+        /// Present: a pointer or an inline value (inline values were dropped,
+        /// so a state's inline material, an outline in the focused state for
+        /// one, never drew).
         func merging(withBase base: Any) -> TextView? {
             guard var base = base as? TextView else { return nil }
-            if _material.base != nil { base._material = _material }
-            if _text.base != nil { base._text = _text }
-            if _placeholder.base != nil { base._placeholder = _placeholder }
-            if _tintColor.base != nil { base._tintColor = _tintColor }
+            if _material.isSet { base._material = _material }
+            if _text.isSet { base._text = _text }
+            if _placeholder.isSet { base._placeholder = _placeholder }
+            if _tintColor.isSet { base._tintColor = _tintColor }
             return base
         }
     }

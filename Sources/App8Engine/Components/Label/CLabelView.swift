@@ -28,6 +28,8 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
     /// The text as set, while its line ends are kept free of letter spacing
     /// (`syncLineEnds`); the label shows a copy marked for its width.
     private var lineEndSource: NSAttributedString?
+    /// The text last given to `setLabelText`, before spans and symbols.
+    private var sourceText: String?
     /// `lineEndSource` with the line ends of its unwrapped lines marked.
     private var lineEndUnwrapped: NSAttributedString?
     /// The width the label's copy was marked for.
@@ -489,6 +491,7 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
     /// Apply text to the label, using attributed string when letter-spacing,
     /// line-height, or per-range span overrides are set.
     private func setLabelText(_ text: String) {
+        sourceText = text
         // Whether the label hugs its current text (its wrap width is the
         // text's full width), read before the text changes.
         let preferred = label.preferredMaxLayoutWidth
@@ -773,7 +776,9 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
 
         // The line cap or the break mode may have changed: mark the lines again.
         lineEndWidth = -1
-        if let currentText = lineEndSource?.string ?? label.attributedText?.string ?? label.text {
+        // The text as given, not the label's string: that holds the inline
+        // symbols' attachments, which would be inserted a second time.
+        if let currentText = sourceText ?? lineEndSource?.string ?? label.attributedText?.string ?? label.text {
             // The font or attributes may have changed with the same text:
             // measure the wrap again.
             lastWrapNatural = -1

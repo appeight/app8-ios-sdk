@@ -314,6 +314,9 @@ extension DSL.Model.Style {
 
         static var none: Self { .init() }
 
+        /// Written in the style: a pointer, an entity or an inline value.
+        var isSet: Bool { base != nil || directValue != nil }
+
         init(from decoder: any Decoder) throws {
             if let string = try? decoder.singleValueContainer().decode(String.self),
                `Any`.isColorExpression(string) {

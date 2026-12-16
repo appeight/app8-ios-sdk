@@ -81,7 +81,9 @@ final class CCollectionCell: UICollectionViewCell {
 
         var frame = layoutAttributes.frame
         if selfSizesWidth { frame.size.width = pixelCeil(size.width) }
-        frame.size.height = ceil(size.height)
+        // Up to the device pixel, as widths: whole points made every
+        // self-sized row up to a point taller than its content.
+        frame.size.height = pixelCeil(size.height)
         // The natural size: `needsRemeasure` compares against it, not the row height.
         reportedSize = frame.size
         if let gridRowHeight {
@@ -159,7 +161,7 @@ final class CCollectionCell: UICollectionViewCell {
             size.width = line
         }
         if let fixed { size.height = fixed }
-        return CGSize(width: ceil(size.width), height: ceil(size.height))
+        return CGSize(width: ceil(size.width), height: pixelCeil(size.height))
     }
 
     /// Natural height at `width` of an off-screen (sizing) cell.
@@ -170,7 +172,7 @@ final class CCollectionCell: UICollectionViewCell {
         setNeedsLayout()
         layoutIfNeeded()
         contentView.settleWrappingLabels()
-        return ceil(fittingSize(width: width, height: bounds.height).height)
+        return pixelCeil(fittingSize(width: width, height: bounds.height).height)
     }
 
     /// Apply the current item's bound values (text, visibility, dimensions)
@@ -194,7 +196,7 @@ final class CCollectionCell: UICollectionViewCell {
         layoutIfNeeded()
         contentView.settleWrappingLabels()
         let size = fittingSize(width: reported.width, height: reported.height)
-        return abs(ceil(size.height) - reported.height) > 0.5 || (selfSizesWidth && abs(pixelCeil(size.width) - reported.width) > 0.5)
+        return abs(pixelCeil(size.height) - reported.height) > 0.25 || (selfSizesWidth && abs(pixelCeil(size.width) - reported.width) > 0.5)
     }
 
     // MARK: - Configure (reuse path — cached VM exists)

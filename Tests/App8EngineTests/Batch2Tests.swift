@@ -137,6 +137,183 @@ final class Batch2Tests: XCTestCase {
         XCTAssertNil(wrong.id)
     }
 
+    // MARK: - Fixes
+
+    /// A label's text style applied again (a style that follows a variable)
+    /// re-set the text from the label's string, which already held the
+    /// symbol attachments: every symbol appeared twice.
+    func testInlineSymbolsAreNotInsertedAgainWhenTheStyleIsApplied() throws {
+        let harness = RenderHarness()
+        let store = VariableStore()
+        try store.defineVariable(name: "dark", definition: VariableDefinition(type: .boolean, initialValue: false))
+        let json = """
+        { "type": "view", "id": "root", "content": { "layout": { "width": 390, "height": 200 }, "children": [{
+          "type": "label", "id": "status",
+          "content": {
+            "properties": { "text": "Done", "spans": [{ "symbol": "checkmark.circle.fill", "at": 0 }] },
+            "style": { "text": { "fontSize": 17, "color": "{{dark ? '#FFFFFF' : '#000000'}}", "letterSpacing": { "type": "fixed", "value": 0.5 } } },
+            "layout": { "top": 20, "leading": 16 }
+          } }] } }
+        """
+        try render(json, store: store, harness: harness)
+        harness.drain(0.2)
+        func attachments() -> Int {
+            let label = all(harness.superview).compactMap { $0 as? UILabel }.first { $0.attributedText?.string.contains("Done") == true }
+            guard let s = label?.attributedText else { return -1 }
+            return (0..<s.length).filter { s.attribute(.attachment, at: $0, effectiveRange: nil) != nil }.count
+        }
+        XCTAssertEqual(attachments(), 1)
+        try store.setValue(name: "dark", value: true)
+        harness.drain(0.3)
+        try store.setValue(name: "dark", value: false)
+        harness.drain(0.3)
+        XCTAssertEqual(attachments(), 1, "the style applied again keeps one symbol")
+    }
+
+    /// Self-sized rows end on the device pixel, not on the next whole point.
+    func testSelfSizedRowsRoundToTheDevicePixel() throws {
+        let harness = RenderHarness()
+        let store = try store(count: 3, prefix: "row", selected: "")
+        let json = """
+        { "type": "view", "id": "root", "content": { "layout": { "width": 390, "height": 600 }, "children": [{
+          "type": "collection", "id": "rows",
+          "content": {
+            "properties": { "data": "{{items}}", "layout": { "type": "vertical" } },
+            "layout": { "top": 0, "leading": 0, "width": 390, "height": 600 },
+            "template": { "id": "cell", "type": "view", "content": { "children": [
+              { "type": "label", "id": "name", "content": { "properties": { "text": "{{item.id}}" }, "style": { "text": { "fontSize": 17 } },
+                "layout": { "constraints": [{ "type": "top", "target": "superview", "constant": 4 }, { "type": "leading", "target": "superview" },
+                                            { "type": "bottom", "target": "superview", "constant": -4 }] } } }
+            ] } }
+          }
+        }] } }
+        """
+        try render(json, store: store, harness: harness)
+        harness.drain(0.3)
+        let cv = try XCTUnwrap(all(harness.superview).compactMap { $0 as? UICollectionView }.first)
+        let cell = try XCTUnwrap(cv.visibleCells.first)
+        let label = try XCTUnwrap(all(cell).compactMap { $0 as? UILabel }.first)
+        let scale = cv.traitCollection.displayScale
+        let natural = label.intrinsicContentSize.height + 8
+        XCTAssertEqual(cell.frame.height, (natural * scale - 0.01).rounded(.up) / scale, accuracy: 0.01, "up to the device pixel")
+        XCTAssertLessThan(cell.frame.height, ceil(natural) - 0.1, "not the next whole point (17 pt text is \(label.intrinsicContentSize.height) high)")
+    }
+
+    /// A vertical pager of 22 pt items with 16.5 insets in a frame that has
+    /// no height yet (a popup's card being sized): the initial page and
+    /// later writes of the page variable place it.
+    func testVerticalPagerFollowsItsPageVariableFromAZeroFrame() throws {
+        let harness = RenderHarness()
+        let store = try store(count: 12, prefix: "p", selected: "")
+        try store.defineVariable(name: "page", definition: VariableDefinition(type: .number, initialValue: 3))
+        let json = """
+        { "type": "view", "id": "root", "content": { "layout": { "top": 0, "leading": 0, "trailing": 0, "bottom": 0 }, "children": [{
+          "type": "collection", "id": "wheel",
+          "content": {
+            "properties": { "data": "{{items}}", "layout": { "type": "vertical", "itemHeight": 22, "pagingStyle": "paging",
+              "currentPageVariable": "page", "contentInsets": { "top": 16.5, "bottom": 16.5 } } },
+            "layout": { "top": 0, "leading": 0, "trailing": 0, "bottom": 0 },
+            "template": { "id": "cell", "type": "view", "content": { "children": [] } }
+          }
+        }] } }
+        """
+        harness.superview.frame.size.height = 0
+        try render(json, store: store, harness: harness)
+        harness.drain(0.2)
+        harness.superview.frame.size.height = 55
+        harness.superview.layoutIfNeeded()
+        harness.drain(0.3)
+        let cv = try XCTUnwrap(all(harness.superview).compactMap { $0 as? UICollectionView }.first)
+        XCTAssertEqual(cv.bounds.height, 55, accuracy: 0.5)
+        XCTAssertEqual(cv.contentOffset.y, 3 * 22 - 16.5, accuracy: 0.5, "the initial page")
+        try store.setValue(name: "page", value: 6)
+        harness.drain(0.8)
+        XCTAssertEqual(cv.contentOffset.y, 6 * 22 - 16.5, accuracy: 0.5, "a write turns it")
+        XCTAssertEqual(store.getValue(name: "page") as? Int, 6)
+    }
+
+    /// A text field placed after a sibling (`leading` to its trailing; that
+    /// part worked) with an outline drawn outside in its focused state. The
+    /// state's inline material was dropped when merged with the base style.
+    func testTextFieldAfterASiblingDrawsItsFocusedOutlineOutside() throws {
+        let harness = RenderHarness()
+        let store = VariableStore()
+        let json = """
+        { "type": "view", "id": "root", "content": { "layout": { "width": 390, "height": 200 },
+          "style": { "material": [{ "id": "bg", "type": "fill", "content": { "solid": "#FFFFFF" } }] },
+          "children": [
+          { "type": "view", "id": "tag", "content": { "layout": { "top": 40, "leading": 16, "width": 60, "height": 44 } } },
+          { "type": "textField", "id": "field",
+            "content": {
+              "properties": { "placeholder": "Name" },
+              "style": { "material": [{ "id": "f", "type": "fill", "content": { "solid": "#F2F2F2" } }, { "id": "c", "type": "corner", "content": { "radius": 8 } }] },
+              "layout": { "constraints": [
+                { "type": "leading", "target": "tag", "attribute": "trailing", "constant": 12 },
+                { "type": "trailing", "target": "superview", "constant": -16 },
+                { "type": "top", "target": "superview", "constant": 40 },
+                { "type": "height", "constant": 44 } ] },
+              "triggers": { "focus": "focused", "blur": "normal" },
+              "states": {
+                "normal": { "style": { "material": [{ "id": "f", "type": "fill", "content": { "solid": "#F2F2F2" } }, { "id": "c", "type": "corner", "content": { "radius": 8 } }] } },
+                "focused": { "style": { "material": [{ "id": "f", "type": "fill", "content": { "solid": "#E0E0E0" } }, { "id": "c", "type": "corner", "content": { "radius": 8 } },
+                  { "id": "o", "type": "outline", "content": { "lineWidth": 3, "position": "outside", "fill": { "solid": "#0000FF" } } }] } }
+              }
+            } }
+        ] } }
+        """
+        try render(json, store: store, harness: harness)
+        harness.drain(0.2)
+        let field = try XCTUnwrap(all(harness.superview).first { String(describing: type(of: $0)).contains("CTextFieldView") })
+        let frame = field.convert(field.bounds, to: harness.superview)
+        XCTAssertEqual(frame.minX, 16 + 60 + 12, accuracy: 0.5, "leading to the sibling's trailing")
+        let input = try XCTUnwrap(all(field).compactMap { $0 as? UITextField }.first)
+        input.becomeFirstResponder()
+        harness.drain(0.6)
+        let root = try XCTUnwrap(harness.service.componentRegistry.viewRegistry.view(forId: "root"))
+        let outside = field.convert(CGPoint(x: field.bounds.midX, y: -1.5), to: root)
+        let p = pixel(of: root, at: outside)
+        let inside = pixel(of: root, at: field.convert(CGPoint(x: field.bounds.midX, y: 10), to: root))
+        XCTAssertEqual(inside.r, 0xE0 / 255.0, accuracy: 0.02, "the focused state's own fill")
+        XCTAssertLessThan(p.r, 0.3, "outline outside, above the field: \(p)")
+        XCTAssertGreaterThan(p.b, 0.7, "outline outside, above the field: \(p)")
+        input.resignFirstResponder()
+    }
+
+    /// A drag that starts on a horizontal section: the first movement's
+    /// direction decides; a vertical one goes to the list around it.
+    func testHorizontalSectionTakesOnlySidewaysDrags() throws {
+        XCTAssertTrue(SidewaysPanGate.isVertical(dx: 2, dy: 6))
+        XCTAssertFalse(SidewaysPanGate.isVertical(dx: 6, dy: 2))
+        XCTAssertFalse(SidewaysPanGate.isVertical(dx: 4, dy: 4), "a diagonal start stays with the rail")
+        let harness = RenderHarness()
+        let store = try store(count: 12, prefix: "d", selected: "")
+        try render(Self.list(horizontal: true, count: 12, scroll: "null"), store: store, harness: harness)
+        harness.drain(0.3)
+        let cv = try XCTUnwrap(all(harness.superview).compactMap { $0 as? UICollectionView }.first)
+        let scroller = try XCTUnwrap(cv.subviews.compactMap { $0 as? UIScrollView }.first { !($0 is UICollectionView) })
+        XCTAssertTrue((scroller.gestureRecognizers ?? []).contains { $0 is SidewaysPanGate }, "the rail's scroller waits for the gate")
+    }
+
+    func testGlassRegularIsNormal() throws {
+        let decode = { (raw: String) in try JSONDecoder().decode(DSL.Model.Style.VisualEffect.self, from: Data(raw.utf8)).glass }
+        XCTAssertEqual(try decode(#"{ "glass": "regular" }"#), .normal)
+        XCTAssertEqual(try decode(#"{ "glass": "normal" }"#), .normal)
+        XCTAssertEqual(try decode(#"{ "glass": "clear" }"#), .clear)
+        XCTAssertThrowsError(try decode(#"{ "glass": "frosted" }"#))
+    }
+
+    private func pixel(of view: UIView, at point: CGPoint) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(bounds: view.bounds, format: format).image { ctx in view.layer.render(in: ctx.cgContext) }
+        let cg = image.cgImage!
+        var px = [UInt8](repeating: 0, count: 4)
+        let ctx = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.draw(cg, in: CGRect(x: -point.x.rounded(.down), y: -(CGFloat(cg.height) - point.y.rounded(.down) - 1), width: CGFloat(cg.width), height: CGFloat(cg.height)))
+        return (CGFloat(px[0]) / 255, CGFloat(px[1]) / 255, CGFloat(px[2]) / 255)
+    }
+
     // MARK: - App harness (a window in a scene, as ShellTests)
 
     private var window: UIWindow!

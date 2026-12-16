@@ -295,6 +295,9 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             // A vertical drag on a sideways pager belongs to what encloses it
             // (a zoom transition's interactive dismiss, an outer scroll view).
             collectionView.refusesVerticalPans = nativePaging
+            // A pager that could move up and down (taller content, a bounce)
+            // still takes only drags that start sideways (0.7.27).
+            if nativePaging { SidewaysPanGate.install(on: collectionView) }
         } else {
             // A vertical / grid collection inside a vertical scroll view, with no
             // height of its own, lets the outer scroll view scroll: it sizes to
@@ -795,6 +798,9 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         guard let page = pendingPageIndex,
               collectionView.bounds.width > 0,
               collectionView.numberOfSections > 0 else { return }
+        // A vertical pager pages by its frame's height: none yet (a popup
+        // whose card is still being sized), keep the page for later.
+        if usesVerticalPaging, collectionView.bounds.height <= 0 || verticalPageLength <= 0 { return }
         // A vertical pager needs its content laid out to know where page N is.
         if usesVerticalPaging, collectionView.contentSize.height <= 0 {
             collectionView.layoutIfNeeded()
@@ -825,7 +831,18 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             let contentHeight = max(collectionView.contentSize.height, collectionView.collectionViewLayout.collectionViewContentSize.height)
             let maxY = contentHeight + collectionView.contentInset.bottom - collectionView.bounds.height
             let y = max(-top, min(CGFloat(clamped) * verticalPageLength - top, maxY))
-            collectionView.setContentOffset(CGPoint(x: collectionView.contentOffset.x, y: y), animated: animated)
+            let target = CGPoint(x: collectionView.contentOffset.x, y: y)
+            if animated {
+                // Not `setContentOffset(_:animated:)`: in a popup whose card
+                // lays out again while it runs, UIKit dropped that scroll and
+                // the pager stayed on its old page.
+                collectionView.layer.removeAllAnimations()
+                UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState]) {
+                    self.collectionView.contentOffset = target
+                }
+            } else {
+                collectionView.setContentOffset(target, animated: false)
+            }
         } else if usesNativeHorizontalPaging {
             let width = collectionView.bounds.width
             var x = CGFloat(clamped) * width
@@ -1151,6 +1168,8 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
                 }
             }
             if scroller.showsHorizontalScrollIndicator != shows { scroller.showsHorizontalScrollIndicator = shows }
+            // A vertical drag that starts on a horizontal section goes to the list (0.7.27).
+            SidewaysPanGate.install(on: scroller)
             if scroller.showsVerticalScrollIndicator { scroller.showsVerticalScrollIndicator = false }
         }
     }
