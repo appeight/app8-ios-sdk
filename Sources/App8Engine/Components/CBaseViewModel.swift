@@ -1245,6 +1245,10 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                         properties: ["url": resolved]
                     ))
                 }
+                // A link of the app's own `linkHosts` that a route opens (routes.md).
+                if let url = URL(string: resolved), service.context.router?.openIfAppLink(url) == true {
+                    return
+                }
                 if let url = URL(string: resolved) {
                     let presentation = action.urlPresentation ?? .external
                     // SFSafariViewController only supports http/https. Non-web URLs (tel:, mailto:, etc.)
@@ -1263,6 +1267,16 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                         }
                     }
                 }
+            }
+
+        case .openRoute:
+            guard let raw = action.path, !raw.isEmpty else {
+                service.context.logger.warning("openRoute without 'path' — ignored. componentPath='\(componentPath)'")
+                return
+            }
+            let path = raw.contains("{{") ? "\(resolveProperty(raw, context: context))" : raw
+            if service.context.router?.open(path: path) != true {
+                service.context.logger.debug("openRoute: no route for '\(path)'")
             }
 
         case .emit:

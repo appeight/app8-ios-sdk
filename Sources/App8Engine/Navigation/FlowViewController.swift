@@ -198,7 +198,8 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
         style: ModalPresentationStyle,
         detents: [DSL.Model.Action.SheetDetent]?,
         grabber: Bool? = nil,
-        transition: DSL.Model.ScreenTransition.Resolved? = nil
+        transition: DSL.Model.ScreenTransition.Resolved? = nil,
+        animated: Bool = true
     ) async throws {
         let screenComponent = try await screenLoader.loadScreen(id: screenId)
         let screenVC = await appService.renderScreen(screenComponent, screenId: screenId, params: params.isEmpty ? nil : params)
@@ -277,7 +278,127 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
             NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)
         }
         modalVC.presentationController?.delegate = self
-        present(modalVC, animated: true)
+        present(modalVC, animated: animated)
+    }
+
+    // MARK: - Routes (routes.md, What a route does)
+
+    /// True when the tab bar shown has `tab` (or the route names none).
+    func canShowTab(_ tab: String?) -> Bool {
+        guard let tab else { return true }
+        return tabBarScreenController?.hasTab(tab) ?? false
+    }
+
+    /// The screen on top of everything (a presented modal's, else the stack's).
+    var topScreenViewController: ScreenViewController? {
+        presentedModal?.topScreenViewController ?? visibleScreenViewController
+    }
+
+    /// Lets a tab switch or a closed modal finish before the route changes
+    /// `nav`: UIKit drops a stack change made while the stack is still
+    /// appearing.
+    private func settleForRoute(_ nav: UINavigationController) async {
+        view.layoutIfNeeded()
+        // The stack's own push or pop in flight; never more than 1 s in all.
+        let deadline = Date().addingTimeInterval(1)
+        while let coordinator = nav.transitionCoordinator, Date() < deadline {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                var resumed = false
+                let resume = { if !resumed { resumed = true; continuation.resume() } }
+                if !coordinator.animate(alongsideTransition: nil, completion: { _ in resume() }) { resume() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline.timeIntervalSinceNow)) { resume() }
+            }
+            await Task.yield()
+        }
+        // One turn of the run loop: appearance callbacks of the switch run first.
+        try? await Task.sleep(nanoseconds: 16_000_000)
+    }
+
+    /// Carries out a route: closes presented screens, selects the tab, pops to
+    /// the root, pushes, presents. Only the last visible step is animated
+    /// (and none when `animated` is false). A screen already on top with the
+    /// same params is not opened again.
+    func applyRoute(_ plan: RoutePlan, animated: Bool) async throws {
+        guard plan.navigates else { return }
+
+        // The same screen already presented with the same params: nothing to open.
+        if let present = plan.present, plan.pushes.isEmpty, plan.tab == nil, !plan.popToRoot,
+           presentedModal?.rootScreenViewController?.shows(screenId: present.screenId, params: present.params) == true {
+            return
+        }
+
+        let opensScreen = !plan.pushes.isEmpty || plan.present != nil
+        let closesModalLast = presentedModal != nil && !opensScreen
+        if presentedModal != nil, opensScreen {
+            await dismissModalAndWait(animated: false)
+        }
+
+        // Steps under a modal that closes last are not seen: no animation.
+        let stackAnimated = animated && !closesModalLast && plan.present == nil
+
+        let nav: UINavigationController?
+        if let tab = plan.tab {
+            nav = await tabBarScreenController?.selectTabForRoute(tab)
+        } else {
+            nav = tabBarScreenController?.selectedNavigationController ?? navController
+        }
+        if let nav {
+            await settleForRoute(nav)
+            let current = nav.viewControllers
+            let lastPush = plan.pushes.last
+            let alreadyOnTop = lastPush.map { (current.last as? ScreenViewController)?.shows(screenId: $0.screenId, params: $0.params) == true } ?? false
+            if !alreadyOnTop {
+                var stack = plan.popToRoot ? Array(current.prefix(1)) : current
+                var pushed: [UIViewController] = []
+                var lastDefault: DSL.Model.ScreenTransition.Resolved?
+                for push in plan.pushes {
+                    let component = try await screenLoader.loadScreen(id: push.screenId)
+                    let screen = await appService.renderScreen(component, screenId: push.screenId, params: push.params.isEmpty ? nil : push.params)
+                    pushed.append(screen)
+                    lastDefault = resolveDefaultTransition(for: component)
+                }
+                stack += pushed
+                if stack.map(ObjectIdentifier.init) != current.map(ObjectIdentifier.init) {
+                    var animate = stackAnimated
+                    if let last = pushed.last, let lastPush {
+                        let transition = lastPush.transition ?? lastDefault
+                        if transition?.kind == DSL.Model.ScreenTransition.Resolved.Kind.none { animate = false }
+                        if animate, let transition, transition.kind == .custom || transition.kind == .shared {
+                            if nav === navController {
+                                navTransitionCoordinator.register(transition, for: last)
+                            } else {
+                                tabBarScreenController?.registerRoutePush(transition, for: last, on: nav)
+                            }
+                        }
+                    }
+                    // A stack that is not on screen yet (a tab just selected), or one
+                    // still in another transition, changes without animation: UIKit
+                    // drops an animated change made during a transition.
+                    let animateNow = animate && nav.view.window != nil && nav.transitionCoordinator == nil
+                    nav.setViewControllers(stack, animated: animateNow)
+                    if nav.viewControllers.map(ObjectIdentifier.init) != stack.map(ObjectIdentifier.init) {
+                        UIView.performWithoutAnimation { nav.setViewControllers(stack, animated: false) }
+                    }
+                }
+            }
+        }
+
+        if closesModalLast {
+            await dismissModalAndWait(animated: animated)
+        }
+
+        if let present = plan.present {
+            try await presentModal(
+                screenId: present.screenId,
+                params: present.params,
+                style: plan.presentStyle,
+                detents: plan.detents,
+                grabber: plan.grabber,
+                transition: present.transition,
+                animated: animated
+            )
+        }
+        NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)
     }
 
     // MARK: - UIAdaptivePresentationControllerDelegate

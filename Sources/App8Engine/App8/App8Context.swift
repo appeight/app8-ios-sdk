@@ -61,6 +61,9 @@ final class App8Context {
     /// action list) wait for it, then run on the presenting screen's stack.
     var pendingDismissal: Task<Void, Never>?
 
+    /// Opens links through the app's `routes` (routes.md); nil before the app loads.
+    var router: RouteRouter?
+
     /// Set while a context menu's `onPreviewTap` runs: the expanding preview
     /// is the transition, so a push it starts runs without one of its own
     /// (context-menu.md, `onPreviewTap`).

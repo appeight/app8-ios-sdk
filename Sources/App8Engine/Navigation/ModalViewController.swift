@@ -27,6 +27,11 @@ final class ModalViewController: UIViewController {
         navController.topViewController as? ScreenViewController
     }
 
+    /// The screen the modal was presented with.
+    var rootScreenViewController: ScreenViewController? {
+        navController.viewControllers.first as? ScreenViewController
+    }
+
     private let modalId = UUID()
 
     /// Guards against re-entrant navigation request handling.

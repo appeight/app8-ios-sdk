@@ -286,7 +286,9 @@ extension App8Service: ComponentRenderer, ComponentService {
             }
         }
 
-        return renderScreenSync(component, screenId: screenId, params: resolvedParams.isEmpty ? nil : resolvedParams, fixedSafeAreaInsets: fixedSafeAreaInsets)
+        let rendered = renderScreenSync(component, screenId: screenId, params: resolvedParams.isEmpty ? nil : resolvedParams, fixedSafeAreaInsets: fixedSafeAreaInsets)
+        (rendered as? ScreenViewController)?.navigationParams = params ?? [:]
+        return rendered
     }
 
     @MainActor
@@ -322,7 +324,9 @@ extension App8Service: ComponentRenderer, ComponentService {
             for (name, value) in params {
                 do {
                     let varType = VariableType.inferType(from: value)
-                    let definition = VariableDefinition(type: varType, initialValue: value)
+                    var definition = VariableDefinition(type: varType, initialValue: value)
+                    // A param is a value, never parsed again (a `{{…}}` text from a link or a field).
+                    definition.initialValueIsLiteral = !name.hasPrefix("__datasource_")
                     try screenVariableStore.defineVariable(name: name, definition: definition)
                     context.logger.debug("Screen param '\(name)': type=\(varType)")
                 } catch {
@@ -398,6 +402,7 @@ extension App8Service: ComponentRenderer, ComponentService {
             context: context
         )
 
+        root.routeActionRunner = { [weak viewModel] action, scope in viewModel?.executeAction(action, context: scope) }
         // Trigger viewDidLoad, which sets up rootContainerView.
         _ = root.view
 

@@ -7,6 +7,16 @@ final class ScreenViewController: BaseViewController {
 
     let screenId: String?
     var screenTitle: String? { navigationBarConfig?.title }
+    /// The params the screen was opened with (navigation or a route): a route
+    /// does not open the same screen with the same params twice (routes.md).
+    var navigationParams: [String: Any] = [:]
+    /// Runs a route's actions on this screen's root, in the given scope.
+    var routeActionRunner: ((DSL.Model.Action, VariableContext) -> Void)?
+
+    /// True when this screen is `screenId` opened with `params`.
+    func shows(screenId id: String, params: [String: Any]) -> Bool {
+        screenId == id && NSDictionary(dictionary: navigationParams).isEqual(to: params)
+    }
 
     private let navigationBarConfig: DSL.Model.NavigationBar?
     private let dismissKeyboardOnTap: Bool

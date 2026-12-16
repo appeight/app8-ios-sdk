@@ -27,6 +27,10 @@ extension DSL.Model {
         /// Drawn once behind every screen and kept still in transitions
         /// (navigation.md, "App background"). Since 0.7.26.
         let background: Background?
+        /// Web hosts whose http(s) links belong to the app (routes.md). Since 0.7.27.
+        let linkHosts: [String]?
+        /// Links into the app, first match wins (routes.md). Since 0.7.27.
+        let routes: SafeArray<Route>?
 
         /// `{ "style": { "material": … } }`, the shape of a section layout's `background` without `padding`.
         struct Background: Decodable {

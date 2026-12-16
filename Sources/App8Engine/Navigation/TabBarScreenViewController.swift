@@ -911,6 +911,32 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
         return 0
     }
 
+    // MARK: - Routes (routes.md)
+
+    /// True when the tab bar has a tab with `id`.
+    func hasTab(_ id: String) -> Bool { tabIds.contains(id) }
+
+    /// The navigation stack of the selected tab.
+    var selectedNavigationController: UINavigationController? {
+        selectedIndex < tabIds.count ? tabNavigationControllers[tabIds[selectedIndex]] : nil
+    }
+
+    /// Selects the tab `id` (built first, without animation) and returns its stack.
+    func selectTabForRoute(_ id: String) async -> UINavigationController? {
+        guard let index = tabIds.firstIndex(of: id) else { return nil }
+        await ensureTabBuilt(id)
+        if selectedIndex != index {
+            selectedIndex = index
+            NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)
+        }
+        return tabNavigationControllers[id]
+    }
+
+    /// Registers a custom transition for a route's push on the tab's stack `nav`.
+    func registerRoutePush(_ transition: DSL.Model.ScreenTransition.Resolved?, for screen: UIViewController, on nav: UINavigationController) {
+        transitionCoordinator(for: nav).register(transition, for: screen)
+    }
+
     // MARK: - Navigation Handling
 
     private func subscribeToNavigationRequests() {

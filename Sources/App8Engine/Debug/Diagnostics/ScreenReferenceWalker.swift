@@ -48,6 +48,21 @@ struct ScreenReferenceWalker {
             ))
         }
 
+        // Screens that links open (routes.md).
+        for (index, route) in (app.routes?.elements ?? []).enumerated() {
+            for screenId in route.push.map(\.screen) + [route.present?.screen].compactMap({ $0 }) {
+                if !visited.contains(screenId) {
+                    visited.insert(screenId)
+                    queue.append(screenId)
+                }
+                allReferences.append(ScreenReference(
+                    sourceScreenId: nil,
+                    targetScreenId: screenId,
+                    path: "app.routes[\(index)]"
+                ))
+            }
+        }
+
         while !queue.isEmpty {
             let screenId = queue.removeFirst()
 

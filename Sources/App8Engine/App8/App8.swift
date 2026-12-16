@@ -161,6 +161,7 @@ final class A8: App8.DebugInstance {
         }
 
         context.appBackground = AppBackgroundView.resolve(app.background, resolver: appService.styleResolver)
+        MaterialView.defaultImageFillLoader = appService
         let root = App8RootViewController(app: app, context: context)
 
         context.screenLoader = self
@@ -173,6 +174,7 @@ final class A8: App8.DebugInstance {
         } catch {
             return appService.renderErrorScreen(errorText: "Failed to start app: \(error.localizedDescription)")
         }
+        attachRouter(app: app, appService: appService, coordinator: coordinator)
 
         return root
     }
@@ -196,6 +198,7 @@ final class A8: App8.DebugInstance {
         }
 
         context.appBackground = AppBackgroundView.resolve(app.background, resolver: appService.styleResolver)
+        MaterialView.defaultImageFillLoader = appService
         let root = App8RootViewController(app: app, context: context)
 
         let coordinator = FlowCoordinator(
@@ -213,6 +216,7 @@ final class A8: App8.DebugInstance {
         } catch {
             return appService.renderErrorScreen(errorText: "Failed to start flow: \(error.localizedDescription)")
         }
+        attachRouter(app: app, appService: appService, coordinator: coordinator)
 
         return root
     }
@@ -220,6 +224,32 @@ final class A8: App8.DebugInstance {
     public func stopApp() {
         flowCoordinator?.stop()
         flowCoordinator = nil
+        context.router?.coordinator = nil
+    }
+
+    // MARK: - Routes (routes.md)
+
+    /// A link handed over before the app description had loaded.
+    private var earlyLink: URL?
+
+    @discardableResult
+    public func open(link: URL) -> Bool {
+        guard let router = context.router else {
+            // Before the app has loaded: kept and tried with the first screen.
+            earlyLink = link
+            return true
+        }
+        return router.open(url: link)
+    }
+
+    private func attachRouter(app: DSL.Model.App, appService: App8Service, coordinator: FlowCoordinator) {
+        let router = context.router ?? RouteRouter(app: app, service: appService, context: context)
+        context.router = router
+        if let link = earlyLink {
+            earlyLink = nil
+            router.open(url: link)
+        }
+        router.coordinator = coordinator
     }
 
     private var infrastructureReady = false
@@ -684,6 +714,7 @@ extension A8 {
         guard let appService else {
             throw Error.serviceNotAvailable
         }
+        MaterialView.defaultImageFillLoader = appService
 
         let component = try await loadScreen(id: screenId)
         let analysis = try await performAnalysis(screenId: screenId)
