@@ -58,6 +58,8 @@ extension DSL.Model.Component {
                 let weight: DSL.Model.Style.Font.Weight?
                 /// Space between the symbol and a character it touches, in em.
                 let spacing: Double?
+                /// Pair kerning in the span's range (styles.md, Kerning). Since 0.7.27.
+                var kerning: DSL.Model.Style.TextModel.Kerning? = nil
 
                 init(from: Int? = nil, to: Int? = nil, fontFamily: String? = nil, color: String? = nil,
                      symbol: String? = nil, at: Int? = nil, scale: Double? = nil, weight: DSL.Model.Style.Font.Weight? = nil, spacing: Double? = nil) {
@@ -73,7 +75,7 @@ extension DSL.Model.Component {
                 }
 
                 private enum CodingKeys: String, CodingKey {
-                    case from, to, fontFamily, color, symbol, at, scale, weight, spacing
+                    case from, to, fontFamily, color, symbol, at, scale, weight, spacing, kerning
                 }
 
                 init(from decoder: Decoder) throws {
@@ -93,6 +95,7 @@ extension DSL.Model.Component {
                     scale = try c.decodeIfPresent(Double.self, forKey: .scale)
                     weight = try? c.decodeIfPresent(DSL.Model.Style.Font.Weight.self, forKey: .weight)
                     spacing = try c.decodeIfPresent(Double.self, forKey: .spacing)
+                    kerning = (try? c.decodeIfPresent(DSL.Model.Style.TextModel.Kerning.self, forKey: .kerning)) ?? nil
                 }
 
                 var isSymbol: Bool { symbol != nil }

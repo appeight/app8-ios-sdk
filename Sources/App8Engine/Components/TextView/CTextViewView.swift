@@ -279,6 +279,13 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
         }
 
         textView.font = textModel.resolveUIFont()
+        // kerning: none (styles.md, Kerning) on the typed text; a fixed letter spacing wins.
+        if textModel.kerning == DSL.Model.Style.TextModel.Kerning.none, let kern = textModel.kernValue {
+            textView.typingAttributes[.kern] = kern
+            if !textView.text.isEmpty {
+                textView.textStorage.addAttribute(.kern, value: kern, range: NSRange(location: 0, length: textView.textStorage.length))
+            }
+        }
     }
 
     private func applyPlaceholderStyle(_ textModel: DSL.Model.Style.TextModel) {

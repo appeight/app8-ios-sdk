@@ -215,4 +215,57 @@ final class Batch3Tests: XCTestCase {
         XCTAssertEqual(alpha(20, 20), 255, "the child's pixels are lit")
         XCTAssertEqual(alpha(120, 30), 0, "empty space between the children is not")
     }
+
+    // MARK: - Kerning (styles.md, Kerning)
+
+    private func kerningPage() throws -> UIView {
+        let h = RenderHarness()
+        let root = try h.render("""
+        { "type": "view", "id": "page", "content": { "layout": { "width": 390, "height": 844 }, "children": [
+          { "type": "label", "id": "auto", "content": { "properties": { "text": "Talent management" }, "style": { "text": { "fontSize": 13 } },
+            "layout": { "top": 100, "leading": 20 } } },
+          { "type": "label", "id": "off", "content": { "properties": { "text": "Talent management" }, "style": { "text": { "fontSize": 13, "kerning": "none" } },
+            "layout": { "top": 130, "leading": 20 } } },
+          { "type": "label", "id": "spaced", "content": { "properties": { "text": "Talent management" }, "style": { "text": { "fontSize": 13, "kerning": "none", "letterSpacing": 1 } },
+            "layout": { "top": 160, "leading": 20 } } },
+          { "type": "label", "id": "span", "content": { "properties": { "text": "Talent management", "spans": [ { "from": 0, "to": 6, "kerning": "none" } ] }, "style": { "text": { "fontSize": 13 } },
+            "layout": { "top": 190, "leading": 20 } } },
+          { "type": "button", "id": "button", "content": { "properties": { "text": "Talent management" }, "style": { "text": { "fontSize": 13, "kerning": "none" } },
+            "layout": { "top": 220, "leading": 20, "width": 200, "height": 44 } } },
+          { "type": "textField", "id": "field", "content": { "properties": { "text": "Talent" }, "style": { "text": { "fontSize": 13, "kerning": "none" } },
+            "layout": { "top": 280, "leading": 20, "width": 200, "height": 44 } } }
+        ] } }
+        """)
+        root.layoutIfNeeded()
+        h.drain(0.1)
+        root.layoutIfNeeded()
+        return root
+    }
+
+    private func label(_ id: String, in root: UIView) throws -> UILabel {
+        let host = try XCTUnwrap(all(root).first { $0.accessibilityIdentifier == id }, id)
+        return try XCTUnwrap(all(host).compactMap { $0 as? UILabel }.first, id)
+    }
+
+    func testKerningNoneSwitchesPairKerningOff() throws {
+        let root = try kerningPage()
+        let auto = try label("auto", in: root), off = try label("off", in: root)
+        XCTAssertNil(auto.attributedText?.attribute(.kern, at: 0, effectiveRange: nil), "auto: no .kern, the font kerns")
+        XCTAssertEqual(off.attributedText?.attribute(.kern, at: 0, effectiveRange: nil) as? CGFloat, 0, "none: .kern 0")
+        let wAuto = auto.intrinsicContentSize.width, wOff = off.intrinsicContentSize.width
+        XCTAssertGreaterThan(wOff, wAuto + 0.5, "unkerned text is wider: \(wOff) vs \(wAuto)")
+        XCTAssertEqual(try label("spaced", in: root).attributedText?.attribute(.kern, at: 0, effectiveRange: nil) as? CGFloat, 1, "letter spacing wins")
+        let span = try label("span", in: root).attributedText
+        XCTAssertEqual(span?.attribute(.kern, at: 2, effectiveRange: nil) as? CGFloat, 0, "a span switches it off in its range")
+        XCTAssertNil(span?.attribute(.kern, at: 10, effectiveRange: nil))
+    }
+
+    func testKerningNoneOnButtonsAndTextFields() throws {
+        let root = try kerningPage()
+        let button = try XCTUnwrap(all(root).compactMap { $0 as? UIButton }.first)
+        XCTAssertEqual(button.attributedTitle(for: .normal)?.attribute(.kern, at: 0, effectiveRange: nil) as? CGFloat, 0)
+        XCTAssertEqual(button.attributedTitle(for: .normal)?.string, "Talent management")
+        let field = try XCTUnwrap(all(root).compactMap { $0 as? UITextField }.first)
+        XCTAssertEqual(field.defaultTextAttributes[.kern] as? CGFloat, 0)
+    }
 }

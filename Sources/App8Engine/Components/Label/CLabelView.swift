@@ -653,6 +653,7 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
     ) {
         let totalLength = attributed.length
         let baseSize = label.font?.pointSize ?? 17
+        let hasLetterSpacing = currentTextModel?.letterSpacing?.type == .fixed
         for span in spans where !span.isSymbol {
             guard let spanFrom = span.from, let spanTo = span.to else { continue }
             let from = max(0, min(spanFrom, totalLength))
@@ -664,6 +665,15 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
             }
             if let color = viewModel?.resolveColor(span.color) {
                 attributed.addAttribute(.foregroundColor, value: color, range: range)
+            }
+            // kerning (styles.md, Kerning): none sets 0 where no letter spacing
+            // is; auto takes a kerning-none 0 away.
+            switch span.kerning {
+            case .none?:
+                if !hasLetterSpacing { attributed.addAttribute(.kern, value: 0, range: range) }
+            case .auto?:
+                if !hasLetterSpacing { attributed.removeAttribute(.kern, range: range) }
+            case nil: break
             }
         }
     }
@@ -795,8 +805,8 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
         // (negative) half-leading on both sides; give them room to draw.
         defer { label.verticalOverflow = max(0, -halfLeading) }
 
-        if let letterSpacing = textModel.letterSpacing, letterSpacing.type == .fixed {
-            attrs[.kern] = letterSpacing.value
+        if let kern = textModel.kernValue {
+            attrs[.kern] = kern
         }
 
         // Underline/strikethrough are added before the `lineHeight` early-return

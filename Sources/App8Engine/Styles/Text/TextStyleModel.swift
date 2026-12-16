@@ -8,6 +8,8 @@ extension DSL.Model.Style {
         let alignment: Alignment?
         let lineHeight: LineHeight?
         let letterSpacing: LetterSpacing?
+        /// `none` switches the font's pair kerning off (styles.md, Kerning). Since 0.7.27.
+        let kerning: Kerning?
         let numberOfLines: Int?
 
         /// How text is truncated/wrapped when it overflows. Defaults to UIKit's
@@ -63,6 +65,19 @@ extension DSL.Model.Style {
                 case fixed
                 case interLineSpacing
             }
+        }
+
+        enum Kerning: String, SafeEnumCodable, Sendable {
+            case auto, none
+            static var unknownCase: Self { .auto }
+        }
+
+        /// The `.kern` to set: a fixed letter spacing wins; `kerning: none`
+        /// without one is 0, which switches pair kerning off; nil leaves the
+        /// font's kerning on.
+        var kernValue: CGFloat? {
+            if let letterSpacing, letterSpacing.type == .fixed { return letterSpacing.value }
+            return kerning == DSL.Model.Style.TextModel.Kerning.none ? 0 : nil
         }
 
         struct LetterSpacing: Decodable {

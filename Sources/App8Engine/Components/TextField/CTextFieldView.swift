@@ -250,6 +250,10 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
         }
 
         textField.font = textModel.resolveUIFont()
+        // kerning: none (styles.md, Kerning) on the typed text; a fixed letter spacing wins.
+        if textModel.kerning == DSL.Model.Style.TextModel.Kerning.none, let kern = textModel.kernValue {
+            textField.defaultTextAttributes[.kern] = kern
+        }
     }
 
     private func applyPlaceholderStyle(_ textModel: DSL.Model.Style.TextModel) {
@@ -263,8 +267,8 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
 
         attributes[.font] = textModel.resolveUIFont()
 
-        if let letterSpacing = textModel.letterSpacing, letterSpacing.type == .fixed {
-            attributes[.kern] = letterSpacing.value
+        if let kern = textModel.kernValue {
+            attributes[.kern] = kern
         }
 
         textField.attributedPlaceholder = NSAttributedString(string: placeholder, attributes: attributes)
