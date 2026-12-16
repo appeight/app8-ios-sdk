@@ -16,6 +16,9 @@ class CShimmerView: App8BaseView<DSL.Model.Component.Shimmer.C>, CViewProtocol {
 
     private let shimmerLayer = CAGradientLayer()
     private var isShimmerAnimating = false
+    /// `target: content`: the children's pixels, the mask of the sweep.
+    private let contentMask = CALayer()
+    private var contentMaskSize: CGSize = .zero
 
     private var propertiesCancellable: AnyCancellable?
     private var variablesCancellable: AnyCancellable?
@@ -80,6 +83,7 @@ class CShimmerView: App8BaseView<DSL.Model.Component.Shimmer.C>, CViewProtocol {
             shimmerLayer.frame = contentView.bounds
             shimmerLayer.cornerRadius = contentView.layer.cornerRadius
             CATransaction.commit()
+            if contentView.bounds.size != contentMaskSize { updateContentMask() }
         } else if isShimmerAnimating || (viewModel != nil && contentView.bounds.size != .zero) {
             // Deferred start: shimmer was requested while bounds were still zero.
             applyCurrentProperties()
@@ -103,6 +107,9 @@ class CShimmerView: App8BaseView<DSL.Model.Component.Shimmer.C>, CViewProtocol {
             startShimmerAnimation()
         } else if !shouldAnimate && isShimmerAnimating {
             stopShimmerAnimation()
+        } else if isShimmerAnimating && sweepsContentOnly {
+            // The children may have changed with the variables.
+            DispatchQueue.main.async { [weak self] in self?.updateContentMask() }
         }
     }
 
@@ -143,6 +150,44 @@ class CShimmerView: App8BaseView<DSL.Model.Component.Shimmer.C>, CViewProtocol {
         shimmerLayer.add(animation, forKey: "shimmer")
 
         isShimmerAnimating = true
+        updateContentMask()
+    }
+
+    /// The target the sweep lights; `content` masks it by the children's own
+    /// pixels (shimmer.md, Target).
+    var sweepsContentOnly: Bool { viewModel?.currentProperties.target == .content }
+
+    /// `target: content`: draws the children (without the sweep) into the
+    /// mask of the sweep, so empty space between them stays plain.
+    func updateContentMask() {
+        guard sweepsContentOnly, contentView.bounds.width > 0, contentView.bounds.height > 0 else {
+            shimmerLayer.mask = nil
+            contentMaskSize = .zero
+            return
+        }
+        let bounds = contentView.bounds
+        let wasShown = shimmerLayer.isHidden
+        shimmerLayer.isHidden = true
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = window?.screen.scale ?? traitCollection.displayScale
+        format.opaque = false
+        let image = UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
+            for child in contentView.subviews where !child.isHidden && child.alpha > 0 {
+                ctx.cgContext.saveGState()
+                ctx.cgContext.translateBy(x: child.frame.minX, y: child.frame.minY)
+                child.layer.render(in: ctx.cgContext)
+                ctx.cgContext.restoreGState()
+            }
+        }
+        shimmerLayer.isHidden = wasShown
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        contentMask.frame = CGRect(origin: .zero, size: bounds.size)
+        contentMask.contents = image.cgImage
+        contentMask.contentsScale = format.scale
+        CATransaction.commit()
+        shimmerLayer.mask = contentMask
+        contentMaskSize = bounds.size
     }
 
     private func stopShimmerAnimation() {

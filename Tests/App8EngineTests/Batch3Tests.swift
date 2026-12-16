@@ -121,4 +121,98 @@ final class Batch3Tests: XCTestCase {
         harness.drain(0.3)
         XCTAssertFalse(ran, "the screen closed before the delay was over")
     }
+
+    // MARK: - Cutouts (styles.md, Cutouts)
+
+    func testCutoutsMaskTheViewAndItsShadow() throws {
+        let h = RenderHarness()
+        let root = try h.render("""
+        { "type": "view", "id": "page", "content": { "variables": { "ring": { "type": "number", "initialValue": 4 } },
+          "layout": { "width": 390, "height": 844 }, "children": [
+          { "type": "view", "id": "avatar", "content": {
+            "layout": { "top": 100, "leading": 100, "width": 48, "height": 48 },
+            "style": {
+              "material": [
+                { "id": "s", "type": "shadow", "content": { "layers": [ { "color": "#000000", "radius": 4, "offset": { "x": 0, "y": 2 }, "opacity": 0.3 } ] } },
+                { "id": "f", "type": "fill", "content": { "solid": "#3366FF" } },
+                { "id": "c", "type": "corner", "content": { "radius": "capsule" } }
+              ],
+              "cutouts": [
+                { "shape": "circle", "x": "{{48 - 12 - ring}}", "y": "{{0 - ring}}", "width": "{{24 + 2 * ring}}", "height": "{{24 + 2 * ring}}" },
+                { "shape": "rect", "x": 0, "y": 40, "width": 10, "height": 8, "corner": 2 }
+              ]
+            } } }
+        ] } }
+        """)
+        root.layoutIfNeeded()
+        h.drain(0.1)
+        let avatar = try XCTUnwrap(all(root).first { $0.accessibilityIdentifier == "avatar" })
+        avatar.layoutIfNeeded()
+        let mask = try XCTUnwrap(avatar.layer.mask as? CAShapeLayer, "a mask cuts the shapes")
+        let path = try XCTUnwrap(mask.path)
+        XCTAssertFalse(path.contains(CGPoint(x: 48, y: 12)), "the ring's middle is cut")
+        XCTAssertFalse(path.contains(CGPoint(x: 5, y: 44)), "the rect is cut")
+        XCTAssertTrue(path.contains(CGPoint(x: 20, y: 24)), "the rest of the view draws")
+        XCTAssertTrue(path.contains(CGPoint(x: 20, y: 52)), "the shadow below the view draws")
+        let shadow = try XCTUnwrap(allLayers(avatar.layer).compactMap { $0 as? DSL.Model.Style.Shadow.MaterialLayer }.first)
+        shadow.layoutIfNeeded()
+        let cast = try XCTUnwrap(shadow.shadowPath ?? shadow.sublayers?.first?.shadowPath)
+        XCTAssertFalse(cast.contains(CGPoint(x: 44, y: 8)), "the shadow is cast by the shape without the cut")
+        XCTAssertTrue(cast.contains(CGPoint(x: 20, y: 24)))
+    }
+
+    func testCutoutsDecodeLeniently() throws {
+        let style = try JSONDecoder().decode(DSL.Model.Style.View.self, from: Data(#"""
+        { "cutouts": [ { "shape": "star", "x": 1, "y": 2, "width": 3, "height": 4 }, { "width": "{{w}}" } ] }
+        """#.utf8))
+        XCTAssertEqual(style.cutouts?.count, 2)
+        XCTAssertEqual(style.cutouts?.first?.shape, .rect, "an unknown shape is a rect")
+    }
+
+    private func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+    private func allLayers(_ layer: CALayer) -> [CALayer] { [layer] + (layer.sublayers ?? []).flatMap(allLayers) }
+
+    // MARK: - Shimmer target (shimmer.md, Target)
+
+    private func shimmer(target: String?) throws -> CAGradientLayer? {
+        let h = RenderHarness()
+        let targetLine = target.map { #", "target": "\#($0)""# } ?? ""
+        let root = try h.render("""
+        { "type": "view", "id": "page", "content": { "layout": { "width": 390, "height": 844 }, "children": [
+          { "type": "shimmer", "id": "sk", "content": {
+            "properties": { "isAnimating": true\(targetLine) },
+            "layout": { "top": 100, "leading": 20, "width": 200, "height": 60 },
+            "children": [
+              { "type": "view", "id": "dot", "content": { "layout": { "top": 0, "leading": 0, "width": 40, "height": 40 },
+                "style": { "material": [ { "id": "f", "type": "fill", "content": { "solid": "#DDDDDD" } } ] } } }
+            ] } }
+        ] } }
+        """)
+        root.layoutIfNeeded()
+        h.drain(0.1)
+        root.layoutIfNeeded()
+        return allLayers(root.layer).compactMap { $0 as? CAGradientLayer }.first { $0.animation(forKey: "shimmer") != nil }
+    }
+
+    func testShimmerLightsTheWholeBoxByDefault() throws {
+        let sweep = try XCTUnwrap(try shimmer(target: nil))
+        XCTAssertNil(sweep.mask, "box: today's sweep over the whole box")
+        XCTAssertNil(try XCTUnwrap(try shimmer(target: "nonsense")).mask, "an unknown target is box")
+    }
+
+    func testShimmerTargetContentMasksTheSweepByTheChildren() throws {
+        let sweep = try XCTUnwrap(try shimmer(target: "content"))
+        let mask = try XCTUnwrap(sweep.mask, "content: the sweep is masked")
+        let image = try XCTUnwrap(mask.contents.map { $0 as! CGImage })
+        let scale = CGFloat(image.width) / 200
+        func alpha(_ x: CGFloat, _ y: CGFloat) -> UInt8 {
+            var px = [UInt8](repeating: 0, count: 4)
+            let ctx = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(image, in: CGRect(x: -x * scale, y: -(CGFloat(image.height) - y * scale - 1), width: CGFloat(image.width), height: CGFloat(image.height)))
+            return px[3]
+        }
+        XCTAssertEqual(alpha(20, 20), 255, "the child's pixels are lit")
+        XCTAssertEqual(alpha(120, 30), 0, "empty space between the children is not")
+    }
 }

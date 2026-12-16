@@ -32,6 +32,16 @@ final class MaterialView: UIView {
 
     private var trackedLayers: [TrackedLayer] = []
 
+    /// Shapes cut out of the owner (styles.md, Cutouts), in this view's
+    /// coordinates: the shadows are cast by the shape without them.
+    var cutoutPath: CGPath? {
+        didSet {
+            for tracked in trackedLayers {
+                (tracked.layer as? DSL.Model.Style.Shadow.MaterialLayer)?.cutoutPath = cutoutPath
+            }
+        }
+    }
+
     /// Loads image fills (styles.md, Image Fill). Owners that know their
     /// engine set it; others use the engine that started last.
     weak var imageFillLoader: ImageFillLoading? {

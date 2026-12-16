@@ -6,6 +6,11 @@ extension DSL.Model.Style.Shadow {
 
         let ownStyle: DSL.Model.Style.Shadow
         let cornerStyle: DSL.Model.Style.Corner?
+        /// Shapes cut out of the view (styles.md, Cutouts): the shadow is cast
+        /// by the shape without them.
+        var cutoutPath: CGPath? {
+            didSet { setNeedsLayout() }
+        }
         private weak var env: UITraitEnvironment?
 
         // MARK: - Lifecycle
@@ -106,7 +111,8 @@ extension DSL.Model.Style.Shadow {
             CATransaction.setDisableActions(true)
 
             let radius = cornerStyle?.resolvedRadius(in: bounds.size) ?? 0
-            let path = (cornerStyle ?? .none).path(in: bounds, radius: radius)
+            var path = (cornerStyle ?? .none).path(in: bounds, radius: radius)
+            if let cutoutPath { path = path.subtracting(cutoutPath) }
 
             if ownStyle.layers.count == 1 {
                 shadowPath = path

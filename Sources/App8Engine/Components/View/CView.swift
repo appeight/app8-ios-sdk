@@ -354,6 +354,57 @@ class CView: App8BaseView<DSL.Model.Component.View.C>, CViewProtocol, StreamingU
 
     private var lastLaidOutSize: CGSize = .zero
 
+    // MARK: - Cutouts (styles.md, Cutouts)
+
+    private var cutouts: [DSL.Model.Style.View.Cutout]?
+    private var cutoutMask: CAShapeLayer?
+
+    private func setCutouts(_ list: [DSL.Model.Style.View.Cutout]?) {
+        cutouts = (list?.isEmpty ?? true) ? nil : list
+        applyCutouts()
+    }
+
+    /// A number of a cut: a number, or an expression in this view's scope.
+    private func cutoutNumber(_ value: AnyCodableValue?) -> CGFloat? {
+        switch value?.value {
+        case let n as NSNumber: return CGFloat(n.doubleValue)
+        case let text as String:
+            guard let viewModel else { return CGFloat(Double(text) ?? 0) }
+            return text.contains("{{") ? viewModel.resolvePropertyToFloat(text) : Double(text).map { CGFloat($0) }
+        default: return nil
+        }
+    }
+
+    /// Cuts the shapes out of the view (its material, shadow and children)
+    /// with a mask; the material's shadows are cast without them. An edge
+    /// fade, which is a mask too, wins.
+    private func applyCutouts() {
+        let paths = (cutouts ?? []).compactMap { $0.path(number: cutoutNumber) }
+        guard !paths.isEmpty, edgeFadeView == nil else {
+            if cutoutMask != nil, edgeFadeView == nil { layer.mask = nil }
+            cutoutMask = nil
+            materialView?.cutoutPath = nil
+            return
+        }
+        // Overlapping cuts are one hole.
+        let cut = paths.dropFirst().reduce(paths[0].cgPath) { $0.union($1.cgPath) }
+        // Room around the bounds for shadows and children that reach outside.
+        let room = max(bounds.width, bounds.height, 200)
+        let outline = CGPath(rect: bounds.insetBy(dx: -room, dy: -room), transform: nil).subtracting(cut)
+        let mask = cutoutMask ?? CAShapeLayer()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        mask.frame = bounds
+        mask.path = outline
+        CATransaction.commit()
+        cutoutMask = mask
+        if layer.mask !== mask { layer.mask = mask }
+        if let materialView {
+            var shift = CGAffineTransform(translationX: -materialView.frame.minX, y: -materialView.frame.minY)
+            materialView.cutoutPath = cut.copy(using: &shift)
+        }
+    }
+
     private func setEdgeFade(_ fade: DSL.Model.Style.View.EdgeFade?) {
         if let fade {
             let view = edgeFadeView ?? EdgeFadeView()
@@ -374,6 +425,7 @@ class CView: App8BaseView<DSL.Model.Component.View.C>, CViewProtocol, StreamingU
     override func layoutSubviews() {
         super.layoutSubviews()
         edgeFadeView?.update(in: self)
+        if cutouts != nil { applyCutouts() }
         // When the view resizes, re-resolve dimension expressions that may
         // reference the component's own geometry (`view.width` / `view.height`).
         // `updateDynamicDimensions` is cached, so a stable size is a no-op.
@@ -464,6 +516,7 @@ class CView: App8BaseView<DSL.Model.Component.View.C>, CViewProtocol, StreamingU
         super.applyStyle(style, animated: animated, duration: duration, options: options, useSpring: useSpring)
         applyBaseStyle(style, animated: animated, duration: duration, options: options, useSpring: useSpring)
         setEdgeFade(style?.edgeFade)
+        setCutouts(style?.cutouts)
         // applyBaseStyle reset self.alpha/transform to defaults; the caches still hold
         // the old expression values, so reset them first or the "no change" guard skips.
         if alphaExpression != nil {

@@ -37,6 +37,44 @@ extension DSL.Model.Style {
         /// `view` only: the content fades out towards these edges (styles.md, "Edge Fade"). Since 0.7.26.
         private(set) var edgeFade: EdgeFade?
 
+        /// `view` only: shapes cut out of the view, its material, shadow and
+        /// children (styles.md, "Cutouts"). Since 0.7.27.
+        private(set) var cutouts: [Cutout]?
+
+        struct Cutout: Decodable, Sendable {
+            enum Shape: String, Decodable, Sendable { case circle, rect }
+            var shape: Shape = .rect
+            /// Numbers or expressions, in the view's points.
+            var x: AnyCodableValue?
+            var y: AnyCodableValue?
+            var width: AnyCodableValue?
+            var height: AnyCodableValue?
+            var corner: AnyCodableValue?
+
+            private enum CodingKeys: String, CodingKey { case shape, x, y, width, height, corner }
+
+            init(from decoder: any Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                shape = ((try? c.decodeIfPresent(Shape.self, forKey: .shape)) ?? nil) ?? .rect
+                x = try? c.decodeIfPresent(AnyCodableValue.self, forKey: .x)
+                y = try? c.decodeIfPresent(AnyCodableValue.self, forKey: .y)
+                width = try? c.decodeIfPresent(AnyCodableValue.self, forKey: .width)
+                height = try? c.decodeIfPresent(AnyCodableValue.self, forKey: .height)
+                corner = try? c.decodeIfPresent(AnyCodableValue.self, forKey: .corner)
+            }
+
+            /// The cut in the view's coordinates, with numbers from `number`
+            /// (an expression's value); nil when it has no size.
+            func path(number: (AnyCodableValue?) -> CGFloat?) -> UIBezierPath? {
+                let rect = CGRect(x: number(x) ?? 0, y: number(y) ?? 0, width: number(width) ?? 0, height: number(height) ?? 0)
+                guard rect.width > 0, rect.height > 0 else { return nil }
+                switch shape {
+                case .circle: return UIBezierPath(ovalIn: rect)
+                case .rect: return UIBezierPath(roundedRect: rect, cornerRadius: min(max(0, number(corner) ?? 0), min(rect.width, rect.height) / 2))
+                }
+            }
+        }
+
         struct EdgeFade: Decodable, Sendable {
             var top: Side?
             var bottom: Side?
