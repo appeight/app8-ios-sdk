@@ -29,6 +29,33 @@ extension DSL.Model {
             )
         }
 
+        /// Constraints whose `constant` is an expression (layout.md, "Live constants").
+        var hasLiveConstants: Bool { constraints?.contains { $0.constantExpression != nil } ?? false }
+
+        /// Set on a layout re-sent because only live constants changed: how the
+        /// change animates (nil: at once). Not part of the JSON.
+        var liveConstantChange: LiveConstantChange? = nil
+
+        struct LiveConstantChange: Decodable, Sendable {
+            let animation: DSL.Model.Animation.Inline?
+        }
+
+        /// The layout with each live constant worked out by `resolve`; a value
+        /// that does not resolve keeps the last one (0 at first).
+        func resolvingConstants(_ resolve: (String) -> CGFloat?) -> Layout {
+            var copy = self
+            copy.constraints = constraints?.map { c in
+                guard let expression = c.constantExpression else { return c }
+                var resolved = c
+                if let value = resolve(expression), value.isFinite { resolved.constant = Float(value) }
+                return resolved
+            }
+            return copy
+        }
+
+        /// The live constants' values, to tell a change.
+        var liveConstantValues: [Float?] { (constraints ?? []).filter { $0.constantExpression != nil }.map(\.constant) }
+
         /// True when the layout object carries no positioning or sizing information.
         /// An empty `{}` JSON object decodes to this state and should behave like `nil`.
         var isEmpty: Bool {
@@ -110,6 +137,41 @@ extension DSL.Model.Layout {
         /// Priority for the resulting NSLayoutConstraint. Reuses the same
         /// `PriorityValue` decoder as `contentHuggingPriority`.
         var priority: PriorityValue?
+        /// `constant` as an expression, followed live (layout.md, "Live
+        /// constants"; 0.7.27). `constant` holds its latest value.
+        var constantExpression: String?
+        /// `constant: { "value": …, "animation": … }`: how a change of the
+        /// expression's value animates. None: it applies at once.
+        var constantAnimation: DSL.Model.Animation?
+
+        private enum CodingKeys: String, CodingKey { case type, target, attribute, constant, multiplier, op, priority }
+        private enum ValueKeys: String, CodingKey { case value, animation }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            type = try c.decode(Attribute.self, forKey: .type)
+            target = try c.decodeIfPresent(Target.self, forKey: .target)
+            attribute = try c.decodeIfPresent(Attribute.self, forKey: .attribute)
+            multiplier = try c.decodeIfPresent(Float.self, forKey: .multiplier)
+            op = try c.decodeIfPresent(Relation.self, forKey: .op)
+            priority = try c.decodeIfPresent(PriorityValue.self, forKey: .priority)
+            guard c.contains(.constant) else { return }
+            if let number = try? c.decode(Float.self, forKey: .constant) {
+                constant = number
+            } else if let text = try? c.decode(String.self, forKey: .constant) {
+                guard text.contains("{{") else {
+                    throw DecodingError.dataCorruptedError(forKey: .constant, in: c, debugDescription: "constant: a number or an expression")
+                }
+                constantExpression = text
+            } else if let wrapped = try? c.nestedContainer(keyedBy: ValueKeys.self, forKey: .constant) {
+                if let number = try? wrapped.decode(Float.self, forKey: .value) {
+                    constant = number
+                } else if let text = try? wrapped.decode(String.self, forKey: .value), text.contains("{{") {
+                    constantExpression = text
+                }
+                constantAnimation = try? wrapped.decodeIfPresent(DSL.Model.Animation.self, forKey: .animation)
+            }
+        }
 
         enum Attribute: String, Decodable {
             case leading, trailing, top, bottom, centerX, centerY, width, height

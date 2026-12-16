@@ -432,6 +432,9 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
                     if nav.viewControllers.map(ObjectIdentifier.init) != stack.map(ObjectIdentifier.init) {
                         UIView.performWithoutAnimation { nav.setViewControllers(stack, animated: false) }
                     }
+                    // The route's `action` runs on the screen on top once it is
+                    // in place (routes.md, What a route does): wait for the push.
+                    if animateNow { await settleForRoute(nav) }
                 }
             }
         }

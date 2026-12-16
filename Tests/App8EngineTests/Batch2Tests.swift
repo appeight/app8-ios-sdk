@@ -467,4 +467,82 @@ final class Batch2Tests: XCTestCase {
         XCTAssertEqual(r.size(in: bounds, safeArea: .zero).height, 96)
         XCTAssertEqual(r.size(in: bounds, safeArea: .zero).width, 300, "the width is never the content's")
     }
+
+    // MARK: - 4. Live constraint constants (layout.md, "Live constants")
+
+    private func livePage(_ h: RenderHarness, animation: String = "") throws -> UIView {
+        let root = try h.render("""
+        { "type": "view", "id": "page", "content": {
+          "variables": { "offset": { "type": "number", "initialValue": 10 } },
+          "layout": { "width": 390, "height": 844 }, "children": [
+          { "type": "view", "id": "mover", "content": {
+            "layout": { "constraints": [
+              { "type": "top", "target": "superview", "constant": \(animation.isEmpty ? #""{{offset * 2}}""# : #"{ "value": "{{offset * 2}}", "animation": \#(animation) }"#) },
+              { "type": "leading", "target": "superview", "constant": "{{offset}}" },
+              { "type": "width", "constant": 40 }, { "type": "height", "constant": 40 } ] },
+            "style": { "material": [ { "id": "f", "type": "fill", "content": { "solid": "#3366FF" } } ] } } },
+          { "type": "view", "id": "follower", "content": {
+            "layout": { "constraints": [
+              { "type": "top", "target": "sibling(mover)", "attribute": "bottom", "constant": 8 },
+              { "type": "leading", "target": "superview", "constant": 0 }, { "type": "width", "constant": 40 }, { "type": "height", "constant": 40 } ] } } }
+        ] } }
+        """)
+        root.layoutIfNeeded()
+        h.drain(0.1)
+        root.layoutIfNeeded()
+        return root
+    }
+
+    func testConstraintConstantFollowsAnyExpressionLive() throws {
+        let h = RenderHarness()
+        let root = try livePage(h)
+        let mover = try XCTUnwrap(all(root).first { $0.accessibilityIdentifier == "mover" })
+        let follower = try XCTUnwrap(all(root).first { $0.accessibilityIdentifier == "follower" })
+        XCTAssertEqual(mover.frame.minY, 20, accuracy: 0.01)
+        XCTAssertEqual(mover.frame.minX, 10, accuracy: 0.01)
+        let store = try XCTUnwrap(h.viewModel("page", as: CViewModel.self)?.variableStore)
+        try store.setValue(name: "offset", value: 30)
+        h.drain(0.1)
+        root.layoutIfNeeded()
+        XCTAssertEqual(mover.frame.minY, 60, accuracy: 0.01, "the constant follows the variable")
+        XCTAssertEqual(mover.frame.minX, 30, accuracy: 0.01)
+        XCTAssertEqual(follower.frame.minY, 108, accuracy: 0.01, "what hangs on it moves too")
+        XCTAssertNil(mover.layer.animation(forKey: "position"), "no animation without one on the constant")
+    }
+
+    func testConstraintConstantChangeAnimatesWithItsOwnAnimation() throws {
+        let h = RenderHarness()
+        let root = try livePage(h, animation: #"{ "duration": 0.4, "curve": "easeOut" }"#)
+        let mover = try XCTUnwrap(all(root).first { $0.accessibilityIdentifier == "mover" })
+        let store = try XCTUnwrap(h.viewModel("page", as: CViewModel.self)?.variableStore)
+        try store.setValue(name: "offset", value: 30)
+        h.drain(0.05)
+        XCTAssertEqual(mover.frame.minY, 60, accuracy: 0.01, "the model value is the new one")
+        let keys = mover.layer.animationKeys() ?? []
+        XCTAssertTrue(keys.contains { $0.contains("position") || $0.contains("bounds") }, "the move animates: \(keys)")
+    }
+
+    func testConstraintConstantExpressionInASectionHeader() throws {
+        let h = RenderHarness()
+        let root = try h.render("""
+        { "type": "view", "id": "page", "content": {
+          "variables": { "pad": { "type": "number", "initialValue": 14 },
+                         "rows": { "type": "array", "initialValue": [ { "id": "a", "group": "One" }, { "id": "b", "group": "Two" } ] } },
+          "layout": { "width": 390, "height": 844 }, "children": [
+          { "type": "collection", "id": "list", "content": {
+            "layout": { "top": 0, "leading": 0, "width": 390, "height": 600 },
+            "properties": { "data": "{{rows}}", "groupBy": "item.group", "layout": { "type": "vertical", "itemHeight": 44 } },
+            "defaultSectionHeader": { "type": "view", "id": "head", "content": { "layout": { "height": 40 }, "children": [
+              { "type": "label", "id": "headTitle", "content": { "properties": { "text": "{{section.key}}" },
+                "layout": { "constraints": [ { "type": "leading", "target": "superview", "constant": "{{pad + 2}}" }, { "type": "centerY", "target": "superview", "constant": 0 } ] } } } ] } },
+            "template": { "type": "label", "id": "row", "content": { "properties": { "text": "{{item.id}}" } } } } }
+        ] } }
+        """)
+        root.layoutIfNeeded()
+        h.drain(0.3)
+        root.layoutIfNeeded()
+        let titles = all(root).filter { $0.accessibilityIdentifier == "headTitle" }
+        XCTAssertFalse(titles.isEmpty)
+        for t in titles { XCTAssertEqual(t.frame.minX, 16, accuracy: 0.5, "the header's constant applies") }
+    }
 }

@@ -161,6 +161,29 @@ final class RoutesTests: XCTestCase {
         XCTAssertEqual(middle?.navigationParams["taskId"] as? String, "7")
     }
 
+    /// G (0.7.27): a route's `action` runs on the screen the route pushed, once
+    /// the push has finished (open a screen, then a dialogue on it).
+    func testRouteActionRunsOnThePushedScreenAfterThePush() async throws {
+        var routes = Self.routes
+        routes.append(["path": "/tasks/{id}/ask", "tab": "tasks", "popToRoot": true,
+                       "push": [["screen": "task", "params": ["taskId": "{{route.id}}"]]],
+                       "action": ["type": "emit", "name": "route.asked", "payload": ["id": "{{route.id}}"]]])
+        let instance = try await start(routes: routes)
+        var seen: [(screen: String?, settled: Bool)] = []
+        let subscription = app8.context.eventBus.subscribe { [weak self] event in
+            guard event.name == "route.asked" else { return }
+            let nav = self?.tabBar?.selectedNavigationController
+            seen.append(((nav?.topViewController as? ScreenViewController)?.screenId, nav?.transitionCoordinator == nil))
+        }
+        XCTAssertTrue(instance.open(link: URL(string: "/tasks/9/ask")!))
+        try await wait(1.5)
+        XCTAssertEqual(stack, ["taskList", "task"])
+        XCTAssertEqual(seen.count, 1)
+        XCTAssertEqual(seen.first?.screen, "task", "the action runs with the pushed screen on top")
+        XCTAssertEqual(seen.first?.settled, true, "after the push has finished")
+        withExtendedLifetime(subscription) {}
+    }
+
     func testTabRouteAndUnknownPath() async throws {
         let instance = try await start()
         XCTAssertTrue(instance.open(link: URL(string: "tasks://events")!))

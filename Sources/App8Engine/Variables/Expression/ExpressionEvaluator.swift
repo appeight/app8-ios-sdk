@@ -23,7 +23,7 @@ public final class ExpressionEvaluator {
         // Array manipulation
         "sort", "reverse", "join", "concat", "slice", "sum",
         "prepend", "append", "uniqueBy", "remove",
-        "sortBy", "merge",
+        "sortBy", "merge", "groupRows",
         // Clock + date arithmetic
         "now", "today", "addDays", "addHours", "startOfDay",
         // Locale week (0.7.16)
@@ -568,6 +568,27 @@ public final class ExpressionEvaluator {
                 result.append(element)
             }
             return result
+
+        case "groupRows":
+            // groupRows(list, 'key') -> [{ key, items }] in order of first appearance (0.7.27).
+            guard arguments.count == 2 else {
+                throw ExpressionError.parseError("groupRows() expects 2 arguments (array, key)")
+            }
+            let arr = try evaluate(arguments[0], context: context) as? [Any] ?? []
+            let key = toString(try evaluate(arguments[1], context: context))
+            var keys: [Any?] = []
+            var groups: [[Any]] = []
+            for element in arr {
+                let raw = (element as? [String: Any])?[key]
+                let keyValue: Any? = raw is NSNull ? nil : raw
+                if let i = keys.firstIndex(where: { isStrictlyEqual($0, keyValue) || ($0 == nil && keyValue == nil) }) {
+                    groups[i].append(element)
+                } else {
+                    keys.append(keyValue)
+                    groups.append([element])
+                }
+            }
+            return zip(keys, groups).map { ["key": $0.0 ?? NSNull(), "items": $0.1] as [String: Any] }
 
         case "remove":
             guard arguments.count == 2 else {

@@ -139,6 +139,36 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
 
     var layout: AnyPublisher<DSL.Model.Layout?, Never> {
         stateManager.effectiveLayout
+            .map { [weak self] layout -> AnyPublisher<DSL.Model.Layout?, Never> in
+                guard let self, let layout, layout.hasLiveConstants else { return Just(layout).eraseToAnyPublisher() }
+                return self.liveConstants(of: layout)
+            }
+            .switchToLatest()
+            .eraseToAnyPublisher()
+    }
+
+    /// A layout with constraint constants that are expressions (layout.md,
+    /// "Live constants"): worked out now, and sent again whenever a variable
+    /// change moves one of them, marked with how the change animates (the
+    /// constant's own `animation`, else at once).
+    private func liveConstants(of layout: DSL.Model.Layout) -> AnyPublisher<DSL.Model.Layout?, Never> {
+        var last: [Float?]?
+        return variableStore.anyVariableChanged.prepend("")
+            .compactMap { [weak self] _ -> DSL.Model.Layout?? in
+                guard let self else { return nil }
+                var resolved = layout.resolvingConstants { self.resolvePropertyToFloat($0) }
+                let values = resolved.liveConstantValues
+                guard values != last else { return nil }
+                if let previous = last {
+                    // The animation of the first constant that moved.
+                    let old = layout.constraints?.filter { $0.constantExpression != nil } ?? []
+                    let moved = zip(old.indices, zip(previous, values)).first { $0.1.0 != $0.1.1 }.map { old[$0.0] }
+                    resolved.liveConstantChange = .init(animation: moved?.constantAnimation?.inlineOrNil)
+                }
+                last = values
+                return .some(resolved)
+            }
+            .eraseToAnyPublisher()
     }
 
     /// Layout combined with variable changes - use this for expression-based dimensions
