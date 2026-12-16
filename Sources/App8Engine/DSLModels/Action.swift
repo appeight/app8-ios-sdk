@@ -5,6 +5,7 @@ extension DSL.Model {
         case longPress
         // TextField triggers
         case onTextChange
+        case onSubmit           // Return on a text field (before its `tap` actions)
         // Collection triggers
         case onItemTap
         case onRefresh

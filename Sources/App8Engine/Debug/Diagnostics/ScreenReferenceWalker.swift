@@ -128,8 +128,12 @@ struct ScreenReferenceWalker {
 
         if let eventTriggers = (content as? DSL.Model.EventTriggersHolder)?.onEvent {
             for (i, trigger) in eventTriggers.enumerated() {
-                let eventPath = "\(componentPath).onEvent[\(i)].action"
-                refs.append(contentsOf: extractScreenRefs(from: trigger.action, screenId: screenId, path: eventPath))
+                for (j, action) in trigger.actions.enumerated() {
+                    let eventPath = trigger.actions.count > 1
+                        ? "\(componentPath).onEvent[\(i)].action[\(j)]"
+                        : "\(componentPath).onEvent[\(i)].action"
+                    refs.append(contentsOf: extractScreenRefs(from: action, screenId: screenId, path: eventPath))
+                }
             }
         }
 

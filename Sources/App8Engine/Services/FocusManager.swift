@@ -72,6 +72,33 @@ final class FocusManager {
         focusChangeSubject.send(id)
     }
 
+    /// `focus` action target (actions.md, Focus): a component id that is
+    /// unique on the screen, or a path (`card.email`). Tried in order: the
+    /// path as written, the id under the acting component (the old reading),
+    /// then the one registered field on the acting component's screen whose
+    /// id is `target`. Before, an id was looked up only under the acting
+    /// component, so a button outside the field's container focused nothing.
+    func focus(target: String, from componentPath: String) {
+        guard let id = resolve(target: target, from: componentPath) else {
+            logger?.warning("focus: no field '\(target)' on the screen (or more than one)")
+            return
+        }
+        focus(id: id)
+    }
+
+    func resolve(target: String, from componentPath: String) -> String? {
+        let live = focusables.filter { $0.value.value != nil }
+        if live[target] != nil { return target }
+        let under = "\(componentPath).\(target)"
+        if live[under] != nil { return under }
+        let root = componentPath.split(separator: ".").first.map(String.init) ?? componentPath
+        let suffix = "." + target
+        let matches = live.keys.filter { key in
+            (key == root + suffix || key.hasPrefix(root + ".")) && key.hasSuffix(suffix)
+        }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
     func focusNext() {
         guard let currentId = currentFocusId,
               let currentIndex = focusOrder.firstIndex(of: currentId) else {

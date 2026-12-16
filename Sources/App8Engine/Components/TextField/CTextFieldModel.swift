@@ -46,14 +46,25 @@ extension DSL.Model.Component {
             /// Maximum character length
             let maxLength: Int?
 
-            /// Input mask pattern (e.g., "(###) ###-####" for phone)
+            /// Digit mask: `#` takes one digit, every other character is
+            /// written as is (`"(###) ###-####"`). Letters typed are dropped.
             let inputMask: String?
 
-            /// Allowed characters (regex pattern)
+            /// Allowed characters (regex pattern matched against each insertion)
             let allowedCharacters: String?
 
-            /// Whether the field is editable
-            let isEnabled: Bool?
+            /// The characters that may be typed or pasted, as a regex character
+            /// class (`"0-9A-Z"` or `"[0-9A-Z]"`); others are left out.
+            let characters: String?
+
+            /// With `maxLength`: the focus moves to the next field once the text
+            /// is full (one-time-code boxes). Default false.
+            let advanceWhenFull: Bool?
+
+            /// Whether the field takes changes: a boolean or an expression,
+            /// followed live. False on the focused field keeps the focus and
+            /// the keyboard and refuses changes.
+            let isEnabled: DSL.Model.Component.BoolOrExpression?
 
             /// Clear button mode
             let clearButtonMode: ClearButtonMode?

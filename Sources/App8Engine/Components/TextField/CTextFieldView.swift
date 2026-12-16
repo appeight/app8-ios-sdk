@@ -146,8 +146,17 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
             textField.clearButtonMode = clearMode.uiMode
         }
 
-        textField.isEnabled = properties.isEnabled ?? true
+        // isEnabled false on the focused field keeps the focus and the
+        // keyboard and refuses changes; UITextField would resign it.
+        let enabled = properties.isEnabled.flatMap { viewModel?.resolvePropertyToBool($0.raw) } ?? true
+        editsRefused = !enabled
+        if enabled || !textField.isFirstResponder {
+            textField.isEnabled = enabled
+        }
     }
+
+    /// `isEnabled` is false: no change is taken (also while focused).
+    private var editsRefused = false
 
     // MARK: - Text Change Handling
 
@@ -169,8 +178,10 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
         // Fire onTextChange with a $value overlay so the action sees the new text.
         viewModel.dispatchTextChange(text)
 
-        // Auto-advance to the next field once maxLength is reached.
-        if let maxLength = viewModel.currentProperties.maxLength,
+        // `advanceWhenFull`: the next field takes the focus once maxLength is
+        // reached. It used to happen for every field with a maxLength.
+        if viewModel.currentProperties.advanceWhenFull == true,
+           let maxLength = viewModel.currentProperties.maxLength,
            text.count >= maxLength {
             viewModel.service.context.focusManager.focusNext()
         }
@@ -186,6 +197,8 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
     }
 
     func textFieldDidEndEditing(_ textField: UITextField) {
+        viewModel?.flushBoundText()
+        if editsRefused { textField.isEnabled = false }
         viewModel?.fireTrigger(.blur)
         if viewModel?.service.context.focusManager.currentFocusId == focusableId {
             viewModel?.service.context.focusManager.didFocus(id: nil)
@@ -193,7 +206,11 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        // TODO: add a dedicated return-key action trigger; reusing .tap for now.
+        // Return: the text reaches its variable, then `onSubmit` and the
+        // field's `tap` actions run (text-field.md, Return), and the keyboard
+        // closes unless an action moved the focus.
+        viewModel?.flushBoundText()
+        viewModel?.executeAction(for: .onSubmit)
         viewModel?.executeAction(for: .tap)
         textField.resignFirstResponder()
         return true
@@ -201,7 +218,24 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
 
     func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
         guard let viewModel = viewModel else { return true }
+        if editsRefused { return false }
         let currentText = textField.text ?? ""
+        // `characters`: what is outside the class is left out of a typed or pasted text.
+        if let characters = viewModel.currentProperties.characters {
+            let kept = TextInputValidation.keepCharacters(string, characters: characters)
+            if kept != string {
+                guard !kept.isEmpty,
+                      viewModel.isCharacterAllowed(kept, in: range, currentText: currentText),
+                      let swap = Range(range, in: currentText) else { return false }
+                textField.text = currentText.replacingCharacters(in: swap, with: kept)
+                let caret = range.location + (kept as NSString).length
+                if let at = textField.position(from: textField.beginningOfDocument, offset: caret) {
+                    textField.selectedTextRange = textField.textRange(from: at, to: at)
+                }
+                textDidChange()
+                return false
+            }
+        }
         return viewModel.isCharacterAllowed(string, in: range, currentText: currentText)
     }
 

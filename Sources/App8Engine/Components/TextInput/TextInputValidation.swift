@@ -43,6 +43,25 @@ enum TextInputValidation {
         text.filter { $0.isNumber }
     }
 
+    // MARK: - Allowed characters (`characters`)
+
+    /// The regex for one allowed character: `characters` as a class, wrapped
+    /// in `[…]` unless it already is one. Nil for an empty or invalid class.
+    static func characterClass(_ characters: String) -> NSRegularExpression? {
+        guard !characters.isEmpty else { return nil }
+        let pattern = characters.hasPrefix("[") && characters.hasSuffix("]") ? characters : "[\(characters)]"
+        return try? NSRegularExpression(pattern: "^\(pattern)$")
+    }
+
+    /// `text` with the characters outside `characters` left out.
+    static func keepCharacters(_ text: String, characters: String) -> String {
+        guard let regex = characterClass(characters) else { return text }
+        return String(text.filter { ch in
+            let s = String(ch)
+            return regex.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+        })
+    }
+
     // MARK: - Character Filtering
 
     /// Check if input is allowed based on constraints

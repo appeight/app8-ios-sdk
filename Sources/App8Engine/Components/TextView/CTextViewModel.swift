@@ -43,8 +43,10 @@ extension DSL.Model.Component {
             /// Maximum character length
             let maxLength: Int?
 
-            /// Whether the field is editable
-            let isEnabled: Bool?
+            /// Whether the field takes changes: a boolean or an expression,
+            /// followed live. False on the focused field keeps the focus and
+            /// the keyboard and refuses changes.
+            let isEnabled: DSL.Model.Component.BoolOrExpression?
 
             /// Whether scrolling is enabled
             let scrollEnabled: Bool?

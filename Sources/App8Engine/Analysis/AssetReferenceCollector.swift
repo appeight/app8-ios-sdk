@@ -196,7 +196,9 @@ struct AssetReferenceCollector {
         }
         if let eventTriggers = (content as? DSL.Model.EventTriggersHolder)?.onEvent {
             for trigger in eventTriggers {
-                enqueueScreenRefs(from: trigger.action, visitedScreens: &visitedScreens, queue: &queue)
+                for action in trigger.actions {
+                    enqueueScreenRefs(from: action, visitedScreens: &visitedScreens, queue: &queue)
+                }
             }
         }
         if let navBar = extractNavigationBar(from: content) {

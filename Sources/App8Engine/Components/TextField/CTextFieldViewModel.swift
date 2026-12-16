@@ -39,17 +39,23 @@ class CTextFieldViewModel: CBaseViewModel<DSL.Model.Component.TextField.C> {
     private func setupTwoWayBinding() {
         guard let bindVar = currentProperties.bindVariable else { return }
 
-        // View -> Variable
+        // View -> Variable: 50 ms after the last change, or at once before an
+        // action runs or when the field loses focus (BoundTextWriter).
+        let writer = BoundTextWriter { [weak self] newText in
+            guard let self else { return }
+            self.currentText = newText
+            do {
+                try self.variableStore.setValue(name: bindVar, value: newText)
+            } catch {
+                self.service.context.logger.error("Failed to update variable '\(bindVar)': \(error)")
+            }
+        }
+        boundWriter = writer
         textChanged
             .filter { [weak self] _ in
                 !(self?.isUpdatingFromVariable ?? false)
             }
-            .debounce(for: .milliseconds(50), scheduler: DispatchQueue.main)
-            .sink { [weak self] newText in
-                guard let self = self else { return }
-                self.currentText = newText
-                try? self.variableStore.setValue(name: bindVar, value: newText)
-            }
+            .sink { text in writer.changed(text) }
             .store(in: &cancellables)
 
         // Variable -> View
@@ -63,6 +69,7 @@ class CTextFieldViewModel: CBaseViewModel<DSL.Model.Component.TextField.C> {
             }
             .sink { [weak self] text in
                 guard let self = self else { return }
+                self.boundWriter?.cancel()
                 self.isUpdatingFromVariable = true
                 self.currentText = text
                 self.externalTextUpdate.send(text)
@@ -93,5 +100,11 @@ class CTextFieldViewModel: CBaseViewModel<DSL.Model.Component.TextField.C> {
         )
     }
 
+    /// Writes the bound variable now if a change is waiting.
+    func flushBoundText() {
+        boundWriter?.flush()
+    }
+
+    private var boundWriter: BoundTextWriter?
     private var cancellables = Set<AnyCancellable>()
 }

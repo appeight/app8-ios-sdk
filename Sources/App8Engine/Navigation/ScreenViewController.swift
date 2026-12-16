@@ -300,6 +300,10 @@ final class ScreenViewController: BaseViewController {
         streamingSession?.start()
     }
 
+    /// `dismissKeyboardOnTap: false` keeps the keyboard on a tap outside the
+    /// fields. The base controller's own tap ended editing whatever it said.
+    override var endsEditingOnTap: Bool { dismissKeyboardOnTap }
+
     private func configureKeyboardDismissal() {
         if dismissKeyboardOnTap {
             context.keyboardService.addViewForDismissTap(view)
