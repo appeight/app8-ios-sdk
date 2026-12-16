@@ -96,7 +96,7 @@ class CPickerView: App8BaseView<DSL.Model.Component.Picker.C>, CViewProtocol {
             button = UIButton(type: .system)
         }
         button.showsMenuAsPrimaryAction = true
-        button.changesSelectionAsPrimaryAction = true
+        button.changesSelectionAsPrimaryAction = viewModel.currentProperties.showsCheckmark ?? true
         // The DSL id, like other components (UI tests find the control by it).
         button.accessibilityIdentifier = viewModel.componentPath.split(separator: ".").last.map(String.init)
 
@@ -126,7 +126,7 @@ class CPickerView: App8BaseView<DSL.Model.Component.Picker.C>, CViewProtocol {
 
     /// Plain pull-down configuration: title in `style.label`, then the
     /// indicator symbol, no background, no insets.
-    static func pullDownConfiguration(style: Content.Style?) -> UIButton.Configuration {
+    static func pullDownConfiguration(style: Content.Style?, optionIcon: String? = nil) -> UIButton.Configuration {
         var config = UIButton.Configuration.plain()
         config.contentInsets = .zero
         config.background.backgroundColor = .clear
@@ -141,13 +141,19 @@ class CPickerView: App8BaseView<DSL.Model.Component.Picker.C>, CViewProtocol {
             attrs.foregroundColor = color
             return attrs
         }
-        let symbol = style?.indicator ?? "chevron.up.chevron.down"
-        if !symbol.isEmpty {
+        let indicator = style?.indicator ?? "chevron.up.chevron.down"
+        if !indicator.isEmpty {
+            // The selected option's own icon takes the indicator's place.
+            let symbol = optionIcon ?? indicator
             let size = style?.indicatorSize ?? font.pointSize * 0.8
             let symbolConfig = UIImage.SymbolConfiguration(pointSize: size, weight: .regular)
             let tint = style?.indicatorColor?.ui ?? color
-            config.image = UIImage(systemName: symbol, withConfiguration: symbolConfig)?
-                .withTintColor(tint, renderingMode: .alwaysOriginal)
+            // Drawn into a plain image: a button centres a symbol in a wider
+            // box of its own, so the gap to the title was not `indicatorSpacing`.
+            config.image = UIImage(systemName: symbol, withConfiguration: symbolConfig).map { image in
+                UIGraphicsImageRenderer(size: image.size).image { _ in image.withTintColor(tint, renderingMode: .alwaysOriginal).draw(at: .zero) }
+                    .withRenderingMode(.alwaysOriginal)
+            }
             config.imagePlacement = .trailing
             config.imagePadding = style?.indicatorSpacing ?? 6
         }
@@ -160,12 +166,14 @@ class CPickerView: App8BaseView<DSL.Model.Component.Picker.C>, CViewProtocol {
         guard let button = menuButton, let viewModel else { return }
         let options = viewModel.currentOptions
         let selection = viewModel.currentSelection
+        let marksSelection = viewModel.currentProperties.showsCheckmark ?? true
         let actions = options.map { option in
             let action = UIAction(title: option.label) { [weak self] _ in
                 self?.viewModel?.selectionChanged.send(option.value)
+                self?.showOptionIcon(option.icon)
                 self?.setMenuTitle(option.label)
             }
-            action.state = option.value == selection ? .on : .off
+            action.state = marksSelection && option.value == selection ? .on : .off
             if let iconName = option.icon {
                 action.image = UIImage(systemName: iconName)
             }
@@ -176,15 +184,28 @@ class CPickerView: App8BaseView<DSL.Model.Component.Picker.C>, CViewProtocol {
         // when the menu has nothing to select. A reused card can switch to a
         // product with no variants, so drop the menu instead of handing UIKit
         // an empty one.
-        if actions.isEmpty {
+        if !marksSelection {
+            // Without a marked option UIKit shows neither its icon nor its title in the button.
+            button.menu = UIMenu(children: actions)
+        } else if actions.isEmpty {
             button.changesSelectionAsPrimaryAction = false
             button.menu = nil
         } else {
             button.menu = UIMenu(options: .singleSelection, children: actions)
             button.changesSelectionAsPrimaryAction = true
         }
+        // The selected option's icon takes the indicator's place, with or without
+        // the checkmark; an option without an icon keeps the indicator.
+        showOptionIcon(options.first { $0.value == selection }?.icon)
         let selectedLabel = options.first(where: { $0.value == selection })?.label
         setMenuTitle(selectedLabel ?? viewModel.currentProperties.placeholder ?? (selection.isEmpty ? "Select" : selection))
+    }
+
+    private func showOptionIcon(_ icon: String?) {
+        guard let button = menuButton, let style = viewModel?.currentStyle, style.usesPullDownLook else { return }
+        let title = button.configuration?.title
+        button.configuration = Self.pullDownConfiguration(style: style, optionIcon: icon)
+        button.configuration?.title = title
     }
 
     private func setMenuTitle(_ title: String) {

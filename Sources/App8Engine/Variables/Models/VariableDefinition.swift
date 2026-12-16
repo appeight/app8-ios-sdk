@@ -38,6 +38,8 @@ public struct VariableDefinition: Codable, Sendable {
     /// App scope only: keep the value across launches (UserDefaults suite
     /// `app8.<appId>`, key `var.<name>`). Ignored elsewhere with a warning.
     public let persist: Bool?
+    /// The variable holds the live result of an operation (operations.md).
+    public let query: VariableQuery?
 
     enum CodingKeys: String, CodingKey {
         case type
@@ -48,9 +50,10 @@ public struct VariableDefinition: Codable, Sendable {
         case schema
         case preview
         case persist
+        case query
     }
 
-    public init(type: VariableType, initialValue: Any? = nil, computed: String? = nil, source: String? = nil, streaming: Bool? = nil, schema: String? = nil, preview: VariablePreview? = nil, persist: Bool? = nil) {
+    public init(type: VariableType, initialValue: Any? = nil, computed: String? = nil, source: String? = nil, streaming: Bool? = nil, schema: String? = nil, preview: VariablePreview? = nil, persist: Bool? = nil, query: VariableQuery? = nil) {
         self.type = type
         self.initialValue = initialValue.map { AnyCodableValue(value: $0) }
         self.computed = computed
@@ -59,6 +62,7 @@ public struct VariableDefinition: Codable, Sendable {
         self.schema = schema
         self.preview = preview
         self.persist = persist
+        self.query = query
     }
 
     public init(from decoder: Decoder) throws {
@@ -71,6 +75,7 @@ public struct VariableDefinition: Codable, Sendable {
         schema = try container.decodeIfPresent(String.self, forKey: .schema)
         preview = try container.decodeIfPresent(VariablePreview.self, forKey: .preview)
         persist = try container.decodeIfPresent(Bool.self, forKey: .persist)
+        query = try container.decodeIfPresent(VariableQuery.self, forKey: .query)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -83,6 +88,7 @@ public struct VariableDefinition: Codable, Sendable {
         try container.encodeIfPresent(schema, forKey: .schema)
         try container.encodeIfPresent(preview, forKey: .preview)
         try container.encodeIfPresent(persist, forKey: .persist)
+        try container.encodeIfPresent(query, forKey: .query)
     }
 
     /// Get the raw initial value
@@ -102,7 +108,7 @@ public struct VariableDefinition: Codable, Sendable {
 
     /// Create a copy with resolved initialValue (used after datasource loading)
     public func withResolvedValue(_ value: Any) -> VariableDefinition {
-        VariableDefinition(type: type, initialValue: value, computed: computed, source: nil, streaming: streaming, schema: schema, preview: preview, persist: persist)
+        VariableDefinition(type: type, initialValue: value, computed: computed, source: nil, streaming: streaming, schema: schema, preview: preview, persist: persist, query: query)
     }
 }
 

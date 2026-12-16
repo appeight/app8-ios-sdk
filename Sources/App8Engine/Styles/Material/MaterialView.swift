@@ -509,6 +509,12 @@ final class MaterialView: UIView {
         switch typeKey {
         case .visualEffect:
             if let effectStyle: VisualEffect.Entity = style.asConcreteEntity() {
+                if let radius = effectStyle.content.blurRadius {
+                    let view = RadiusBlurView(radius: radius, taper: effectStyle.content.taper)
+                    view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                    if let cornerStyle { view.layer.apply(cornerStyle: cornerStyle.content) }
+                    return view
+                }
                 return makeVisualEffectView(
                     style: effectStyle.content,
                     cornerStyle: cornerStyle?.content

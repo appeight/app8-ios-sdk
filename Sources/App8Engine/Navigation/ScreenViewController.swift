@@ -657,6 +657,7 @@ final class ScreenViewController: BaseViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        if let window = view.window { titleViewService?.windowDidResize(to: window.bounds.size, safeArea: window.safeAreaInsets) }
         measureSearchMarginIfNeeded()
         updateSearchWidth()
         applyTopEdgeEffect()

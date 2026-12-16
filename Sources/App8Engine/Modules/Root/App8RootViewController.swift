@@ -27,6 +27,11 @@ class App8RootViewController: UIViewController {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        AppBackgroundView.install(in: view, context: context)
+    }
+
     /// The current flow's top screen decides the status bar style (a screen's
     /// `userInterfaceStyle`); a host that embeds this controller forwards to it.
     override var childForStatusBarStyle: UIViewController? { currentFlowViewController }

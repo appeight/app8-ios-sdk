@@ -171,8 +171,8 @@ extension DSL.Model.Style.Outline {
             let outerRect = content.bounds
             let innerRect = outerRect.insetBy(dx: w, dy: w)
 
-            let outerPath = roundedRectCGPath(in: outerRect, radius: outerR)
-            let innerPath = roundedRectCGPath(in: innerRect, radius: innerR)
+            let outerPath = (cornerStyle ?? .none).path(in: outerRect, radius: outerR)
+            let innerPath = (cornerStyle ?? .none).path(in: innerRect, radius: innerR)
 
             let ring = CGMutablePath()
             ring.addPath(outerPath)
@@ -187,11 +187,6 @@ extension DSL.Model.Style.Outline {
             CATransaction.commit()
             
             applyContentScales()
-        }
-
-        private func roundedRectCGPath(in rect: CGRect, radius: CGFloat) -> CGPath {
-            let r = min(radius, min(rect.width, rect.height) * 0.5)
-            return CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil)
         }
     }
 }

@@ -14,7 +14,7 @@
 import UIKit
 
 @MainActor
-final class FlowCompositionalLayout: UICollectionViewCompositionalLayout {
+final class FlowCompositionalLayout: SlidingCompositionalLayout {
 
     var lineAlignment: FlowLineAlignment = .leading
     /// Section `contentInsets` leading / trailing (the line box).

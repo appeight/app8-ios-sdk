@@ -80,13 +80,15 @@ extension DSL.Model.Component {
             let bindVariable: String?
             /// Display mode: "menu" (default) or "segmented"
             let displayMode: DisplayMode?
+            /// Menu mode: whether the menu marks the selected option. Default true.
+            let showsCheckmark: Bool?
             /// Placeholder text for menu mode
             let placeholder: String?
             /// Whether the picker is enabled. Supports expressions.
             let isEnabled: String?
 
             private enum CodingKeys: String, CodingKey {
-                case options, selectedValue, bindVariable, bindKey, displayMode, placeholder, isEnabled
+                case options, selectedValue, bindVariable, bindKey, displayMode, showsCheckmark, placeholder, isEnabled
             }
 
             init(from decoder: Decoder) throws {
@@ -102,6 +104,7 @@ extension DSL.Model.Component {
                 selectedValue = try c.decodeScalarOrExpressionIfPresent(forKey: .selectedValue)
                 bindVariable = try c.decodeIfPresent(String.self, forKey: .bindVariable)
                 displayMode = try c.decodeIfPresent(DisplayMode.self, forKey: .displayMode)
+                showsCheckmark = try c.decodeIfPresent(Bool.self, forKey: .showsCheckmark)
                 placeholder = try c.decodeIfPresent(String.self, forKey: .placeholder)
                 isEnabled = try c.decodeScalarOrExpressionIfPresent(forKey: .isEnabled)
             }

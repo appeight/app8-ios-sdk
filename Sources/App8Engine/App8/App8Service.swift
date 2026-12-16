@@ -14,16 +14,58 @@ final class App8Service: A8.DataSourceHolder {
     }()
 
     /// App-level variable store — persists across screens.
-    @MainActor private(set) lazy var appVariableStore = VariableStore(context: context)
+    @MainActor private(set) lazy var appVariableStore: VariableStore = {
+        let store = VariableStore(context: context)
+        let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first { $0.isKeyWindow }
+        screenSize = window?.bounds.size ?? UIScreen.main.bounds.size
+        screenInsets = window?.safeAreaInsets ?? .zero
+        try? store.defineVariable(name: Self.screenVariable, definition: VariableDefinition(type: .object, initialValue: Self.screenValue(screenSize, screenInsets)))
+        return store
+    }()
+
+    /// `{{screen.width}}`, `{{screen.height}}` and `{{screen.safeArea.top}}`: the app's window, in points.
+    /// An app variable with the same name takes its place.
+    private static let screenVariable = "screen"
+    @MainActor private var screenSize: CGSize = .zero
+    @MainActor private var screenInsets: UIEdgeInsets = .zero
+    @MainActor private var appOwnsScreenVariable = false
+
+    private static func screenValue(_ size: CGSize, _ insets: UIEdgeInsets) -> [String: Any] {
+        ["width": Double(size.width), "height": Double(size.height),
+         "safeArea": ["top": Double(insets.top), "bottom": Double(insets.bottom), "left": Double(insets.left), "right": Double(insets.right)]]
+    }
+
+    /// The window changed size (rotation, split view), or its safe area is known now.
+    @MainActor func windowDidResize(to size: CGSize, safeArea insets: UIEdgeInsets) {
+        guard !appOwnsScreenVariable, size != screenSize || insets != screenInsets, size.width > 0 else { return }
+        _ = appVariableStore
+        screenSize = size
+        screenInsets = insets
+        try? appVariableStore.setValue(name: Self.screenVariable, value: Self.screenValue(size, insets))
+    }
+
+    /// What numbers in a document may read (`ScreenNumbers`): `screen` and the app variables computed from it.
+    @MainActor private var screenNumberNames: Set<String> = ["screen"]
+
+    @MainActor func resolveScreenNumbers(_ data: Data) -> Data {
+        ScreenNumbers.resolve(data, names: screenNumberNames, context: VariableContext(store: appVariableStore))
+    }
+
+    /// The calls of `app.operations` and the variables that hold their live results.
+    @MainActor private(set) lazy var operations = OperationRunner(service: self)
+    @MainActor private(set) lazy var queries = QueryRegistry(runner: operations)
 
     /// Defines `app.json` `variables` in the app scope. Ones already defined
     /// keep their value, so an app config reload doesn't wipe live state.
     @MainActor func defineAppVariables(_ definitions: [String: VariableDefinition], appId: String? = nil) {
+        screenNumberNames = ScreenNumbers.names(in: definitions)
         // Computed app variables after the variables they read: defined
         // first, a computed variable failed to evaluate and was dropped.
-        for (name, definition) in VariableDefinitionOrder.sorted(definitions) where !appVariableStore.hasVariable(name: name) {
+        for (name, definition) in VariableDefinitionOrder.sorted(definitions)
+        where !appVariableStore.hasVariable(name: name) || (name == Self.screenVariable && !appOwnsScreenVariable) {
+            if name == Self.screenVariable { appOwnsScreenVariable = true }
             do {
-                try appVariableStore.defineVariable(name: name, definition: definition)
+                try appVariableStore.defineVariable(name: name, definition: definition.query == nil ? definition : definition.withResolvedValue(QueryValue.idle))
             } catch {
                 context.logger.error("Failed to define app variable '\(name)': \(error)")
                 continue
@@ -41,6 +83,10 @@ final class App8Service: A8.DataSourceHolder {
                 )
             }
             variablePersistence?.adopt(name: name, definition: definition)
+        }
+        for (name, definition) in definitions {
+            guard let query = definition.query, appVariableStore.hasVariable(name: name), queries.find(name, from: appVariableStore) == nil else { continue }
+            queries.start(name: name, definition: query, store: appVariableStore)
         }
         // `source` on app variables: load through the host data source now,
         // without holding up the first screen. A persisted value (restored
@@ -126,8 +172,10 @@ final class App8Service: A8.DataSourceHolder {
     var styleRegistryUpdater: (([DSL.Model.Style.`Any`]) -> Void)?
 
     init(publicDataSource: App8DataSource, context: App8Context) {
-        self.dataSource = A8.DataSource(publicDataSource: publicDataSource)
+        let dataSource = A8.DataSource(publicDataSource: publicDataSource)
+        self.dataSource = dataSource
         self.context = context
+        dataSource.prepareDocument = { [weak self] data in self?.resolveScreenNumbers(data) ?? data }
     }
 
     /// Called by StreamingSession when style streaming data arrives.

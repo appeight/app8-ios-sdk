@@ -80,7 +80,7 @@ final class CCollectionCell: UICollectionViewCell {
         let size = fittingSize(width: layoutAttributes.size.width, height: layoutAttributes.size.height)
 
         var frame = layoutAttributes.frame
-        if selfSizesWidth { frame.size.width = ceil(size.width) }
+        if selfSizesWidth { frame.size.width = pixelCeil(size.width) }
         frame.size.height = ceil(size.height)
         // The natural size: `needsRemeasure` compares against it, not the row height.
         reportedSize = frame.size
@@ -90,6 +90,12 @@ final class CCollectionCell: UICollectionViewCell {
         layoutAttributes.frame = frame
 
         return layoutAttributes
+    }
+
+    /// Up to the next device pixel: a whole point would push every later item of a strip further along.
+    private func pixelCeil(_ value: CGFloat) -> CGFloat {
+        let scale = max(traitCollection.displayScale, 1)
+        return (value * scale - 0.01).rounded(.up) / scale
     }
 
     /// The content's natural size at `width`.
@@ -188,7 +194,7 @@ final class CCollectionCell: UICollectionViewCell {
         layoutIfNeeded()
         contentView.settleWrappingLabels()
         let size = fittingSize(width: reported.width, height: reported.height)
-        return abs(ceil(size.height) - reported.height) > 0.5 || (selfSizesWidth && abs(ceil(size.width) - reported.width) > 0.5)
+        return abs(ceil(size.height) - reported.height) > 0.5 || (selfSizesWidth && abs(pixelCeil(size.width) - reported.width) > 0.5)
     }
 
     // MARK: - Configure (reuse path — cached VM exists)
@@ -354,13 +360,15 @@ final class CCollectionCell: UICollectionViewCell {
         layoutIfNeeded()
     }
 
-    /// Walks the view hierarchy and forces every view's content hugging + compression resistance
-    /// to .required (1000), and lowers any .required trailing constraints created by
+    /// Walks the view hierarchy and forces every view's compression resistance to .required
+    /// (1000) and its content hugging to 998, and lowers any .required trailing constraints created by
     /// `cMakeEqualToSuperview` to 999. This gives labels/icons rigid intrinsic sizing that beats
     /// the lowered internal trailing constraints, letting the chip size to its natural content
     /// width even when the cell frame is initially at the estimated width.
     private func propagateContentHugging(in view: UIView) {
-        view.setContentHuggingPriority(.required, for: .horizontal)
+        // Hugging yields to the trailing constraints: when two labels share a
+        // pill (one per state), the wider one decides and the other stretches.
+        view.setContentHuggingPriority(UILayoutPriority(998), for: .horizontal)
         view.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         for constraint in view.constraints {

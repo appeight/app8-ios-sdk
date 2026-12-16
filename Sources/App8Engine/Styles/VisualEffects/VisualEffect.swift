@@ -1,3 +1,5 @@
+import CoreGraphics
+
 extension DSL.Model.Style {
 
     struct VisualEffect: Decodable {
@@ -12,5 +14,11 @@ extension DSL.Model.Style {
         /// layered above it (unchanged behaviour). No effect on blur effects or
         /// below iOS 26.
         let container: Bool?
+        /// A blur of this radius without a tint, instead of a system style.
+        let blurRadius: CGFloat?
+        /// With `blurRadius`: the edge where the blur has tapered to nothing.
+        let taper: Edge?
+
+        enum Edge: String, Codable { case top, bottom, leading, trailing }
     }
 }

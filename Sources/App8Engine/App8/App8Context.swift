@@ -35,6 +35,11 @@ final class App8Context {
     /// fallback applied by the navigation containers. Set during app load.
     var appDefaultTransition: DSL.Model.ScreenTransition.Inline?
 
+    /// The app's `background` style with its pointers resolved, when it draws
+    /// anything. Set when the app starts. Containers between it and the screens
+    /// stay clear while it is set, so a screen without its own background shows it.
+    var appBackground: DSL.Model.Style.View?
+
     /// Resolves animation pointers when expanding a transition to its concrete
     /// form at navigation time. Set during app load from the animation registry.
     var animationResolver: ((String) -> DSL.Model.Animation.Inline?)?

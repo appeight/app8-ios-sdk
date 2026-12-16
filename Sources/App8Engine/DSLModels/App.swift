@@ -22,6 +22,16 @@ extension DSL.Model {
         /// App-scope variables, visible from every screen (`component → screen →
         /// app` lookup). They live as long as the app instance: a cart, a session.
         let variables: [String: VariableDefinition]?
+        /// API calls by name (operations.md), used by `query` variables and `runOperation`.
+        let operations: [String: Operation]?
+        /// Drawn once behind every screen and kept still in transitions
+        /// (navigation.md, "App background"). Since 0.7.26.
+        let background: Background?
+
+        /// `{ "style": { "material": … } }`, the shape of a section layout's `background` without `padding`.
+        struct Background: Decodable {
+            var style: DSL.Model.Style.View?
+        }
 
         /// Storage namespace for `persist: true` variables and stored photos:
         /// the host's id (`App8DataSource.persistenceId`), else `id`, else

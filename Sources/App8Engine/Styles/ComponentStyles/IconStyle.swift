@@ -13,6 +13,8 @@ extension DSL.Model.Style {
 
         let fontId: String?
         let symbolFontSize: CGFloat?
+        /// Stroke weight of an SF Symbol, from the names of `fontWeight`.
+        let symbolWeight: Font.Weight?
 
         @Wrapped var color: Color.Themed?
         @Wrapped var hierarchicalColor: Color.Themed?
@@ -23,7 +25,7 @@ extension DSL.Model.Style {
 
         private enum CodingKeys: String, CodingKey {
             case contentMode, material, alpha, transform
-            case tint, renderingMode, fontId, symbolFontSize
+            case tint, renderingMode, fontId, symbolFontSize, symbolWeight
             case color, hierarchicalColor
             case iconPointer = "icon"
         }
@@ -38,6 +40,7 @@ extension DSL.Model.Style {
             renderingMode      = try c.decodeIfPresent(RenderingMode.self, forKey: .renderingMode)
             fontId             = try c.decodeIfPresent(String.self, forKey: .fontId)
             symbolFontSize     = try c.decodeIfPresent(CGFloat.self, forKey: .symbolFontSize)
+            symbolWeight       = try c.decodeIfPresent(Font.Weight.self, forKey: .symbolWeight)
             _color             = try c.decode(Wrapped<Color.Themed>.self, forKey: .color)
             _hierarchicalColor = try c.decode(Wrapped<Color.Themed>.self, forKey: .hierarchicalColor)
             iconPointer        = try c.decodeIfPresent(`Any`.self, forKey: .iconPointer)

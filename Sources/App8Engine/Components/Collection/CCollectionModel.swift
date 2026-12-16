@@ -14,16 +14,25 @@ extension DSL.Model.Component {
 
 extension DSL.Model.Component.Collection {
 
+    /// Animated changes (collections.md): present means data changes animate by item identity.
+    struct Changes: Decodable, Sendable {
+        let itemId: String?     // Item key that identifies it. Default "id"
+        let position: String?   // Expression: where the shown content sits among its siblings (a tab index)
+        let duration: Double?   // Seconds. Default: UIKit's
+    }
+
     struct SectionDefinition: Decodable, Sendable {
-        let key: String
+        let key: String               // May be an expression: "items-{{tab}}"
         let data: String              // Expression: "{{settingsItems}}"
         let templateName: String?     // Optional single template reference
+        let groupBy: String?          // Splits the data into a section per group, as `properties.groupBy`
         let templateKey: String?      // Optional heterogeneous key path e.g. "item.type"
     }
 
     struct Properties: Decodable, Sendable {
         // Data source — mutually exclusive; precedence: sectionDefinitions > data
         let data: String?                          // Dynamic: "{{users}}"
+        let query: String?                         // Query variable (a name, or an expression giving one), operations.md
         let sectionDefinitions: [SectionDefinition]?  // Multi-source sections, each bound to a different variable
 
         // Layout
@@ -48,11 +57,12 @@ extension DSL.Model.Component.Collection {
         // Features
         let pullToRefresh: Bool?
         let pagination: Pagination?
+        let changes: Changes?
         let inverted: Bool?
 
         // Section-level layout (for orthogonal scrolling within sections)
-        let defaultSectionLayout: Layout?   // Fallback layout applied to all sections
-        let sectionLayouts: [String: Layout]?  // Per-section overrides keyed by SectionDefinition.key
+        var defaultSectionLayout: Layout?   // Fallback layout applied to all sections
+        var sectionLayouts: [String: Layout]?  // Per-section overrides keyed by SectionDefinition.key
 
         // Scroll tracking
         let scrollOffsetVariable: String?  // Variable name to write scroll offset to
@@ -88,6 +98,10 @@ extension DSL.Model.Component.Collection {
         let itemSpacing: CGFloat?
         let lineSpacing: CGFloat?
         let contentInsets: EdgeInsets?
+
+        /// Section layouts only: a card behind the section's items (collections.md,
+        /// "Section Backgrounds"). Since 0.7.26.
+        var background: SectionBackground?
 
         /// `flow`: where each line sits: "leading" | "center" | "trailing"
         /// (collections.md, "Flow"). Since 0.7.25.
@@ -125,7 +139,7 @@ extension DSL.Model.Component.Collection {
         let currentPageVariable: String?  // Plain variable name (e.g. "currentPage") to update with current page index
 
         private enum CodingKeys: String, CodingKey {
-            case type, itemSpacing, lineSpacing, lineAlignment, contentInsets, columns, minItemWidth, rows
+            case type, itemSpacing, lineSpacing, lineAlignment, contentInsets, background, columns, minItemWidth, rows
             case itemWidthValue = "itemWidth"
             case itemHeightValue = "itemHeight"
             case aspectRatio, estimatedItemHeight, estimatedItemWidth, separatorStyle, pagingEnabled
@@ -170,6 +184,13 @@ extension DSL.Model.Component.Collection {
         }
     }
 
+    struct SectionBackground: Decodable, Sendable {
+        /// `style.material` as on a view.
+        var style: DSL.Model.Style.View?
+        /// Between the card's edges and the items.
+        let padding: EdgeInsets?
+    }
+
     struct Selection: Decodable, Sendable {
         let mode: SelectionMode?
         let binding: String?         // "{{selectedIds}}"
@@ -180,8 +201,13 @@ extension DSL.Model.Component.Collection {
     }
 
     struct Pagination: Decodable, Sendable {
+        /// On whenever `pagination` is present, unless this is false.
         let enabled: Bool?
         let threshold: Int?
+        /// Distance from the end in screens (the list's own height); wins over `threshold`.
+        let screens: Double?
+
+        var isOn: Bool { enabled != false }
     }
 
     struct EdgeInsets: Decodable, Sendable {
@@ -364,6 +390,11 @@ struct CollectionContent: DSL.Model.Component.EntityContent, DSL.Model.StatefulC
     // MARK: - Style Resolution
 
     mutating func resolveStateStylePointers(resolver: (String) -> (any DSL.Model.Style.Entity)?) {
+        properties.defaultSectionLayout?.background?.style?.resolveStylePointers(resolver: resolver)
+        for key in properties.sectionLayouts?.keys.map({ $0 }) ?? [] {
+            properties.sectionLayouts?[key]?.background?.style?.resolveStylePointers(resolver: resolver)
+        }
+
         if var statesDict = states {
             for (stateName, var state) in statesDict {
                 if var stateStyle = state.style {
