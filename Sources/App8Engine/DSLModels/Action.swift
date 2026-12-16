@@ -26,6 +26,10 @@ extension DSL.Model {
         case onVideoStall       // buffering (timeControlStatus -> .waitingToPlayAtSpecifiedRate)
         case onVideoError       // AVPlayerItem.status == .failed
         case onTimeMark         // a marks[] boundary crossed (overlay: $markId)
+        // webView triggers (0.7.27; scope `navigation`, `error`)
+        case onNavigate
+        case onLoad
+        case onError
     }
 
     public struct Action: Decodable, Sendable {
