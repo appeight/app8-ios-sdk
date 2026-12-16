@@ -26,6 +26,8 @@ final class MaterialView: UIView {
         var isContainerGlass: Bool = false
         /// `glass: normal` on any iOS: adapts to its backdrop (clear glass does not).
         var isRegularGlass: Bool = false
+        /// The glass `tint` (styles.md, Glass tint).
+        var tint: UIColor? = nil
     }
 
     private var trackedLayers: [TrackedLayer] = []
@@ -78,6 +80,8 @@ final class MaterialView: UIView {
                     case .light: glass.tintColor = UIColor(white: 1, alpha: 0.7)
                     case .auto: break
                     }
+                    // The author's tint wins over the pin's.
+                    if let tint = tracked.tint { glass.tintColor = tint }
                     v.effect = glass
                 }
             } else {
@@ -355,6 +359,14 @@ final class MaterialView: UIView {
                    let nestedMaterial: Material.Entity = entry.style.asConcreteEntity() {
                     nestedMaterialView.update(material: nestedMaterial.content)
                 }
+                if entry.typeKey == .visualEffect, let effect: VisualEffect.Entity = entry.style.asConcreteEntity(),
+                   let view = trackedViews[index].view as? UIVisualEffectView {
+                    let tint = effect.content.tint?.ui
+                    if tint != trackedViews[index].tint {
+                        trackedViews[index].tint = tint
+                        Self.applyTint(tint, to: view)
+                    }
+                }
                 continue
             } else if index < trackedViews.count {
                 trackedViews[index].view?.removeFromSuperview()
@@ -363,7 +375,7 @@ final class MaterialView: UIView {
                     newView.frame = bounds
                     insertSubview(newView, at: index)
                     let g = entry.typeKey == .visualEffect ? Self.glassInfo(entry.style) : (isGlass: false, isContainer: false, isRegular: false)
-                    trackedViews[index] = TrackedView(view: newView, typeKey: entry.typeKey, isGlass: g.isGlass, isContainerGlass: g.isContainer, isRegularGlass: g.isRegular)
+                    trackedViews[index] = TrackedView(view: newView, typeKey: entry.typeKey, isGlass: g.isGlass, isContainerGlass: g.isContainer, isRegularGlass: g.isRegular, tint: Self.tint(of: entry))
                 }
             } else {
                 let newView = createUIView(typeKey: entry.typeKey, style: entry.style, cornerStyle: cornerStyle)
@@ -371,7 +383,7 @@ final class MaterialView: UIView {
                     newView.frame = bounds
                     addSubview(newView)
                     let g = entry.typeKey == .visualEffect ? Self.glassInfo(entry.style) : (isGlass: false, isContainer: false, isRegular: false)
-                    trackedViews.append(TrackedView(view: newView, typeKey: entry.typeKey, isGlass: g.isGlass, isContainerGlass: g.isContainer, isRegularGlass: g.isRegular))
+                    trackedViews.append(TrackedView(view: newView, typeKey: entry.typeKey, isGlass: g.isGlass, isContainerGlass: g.isContainer, isRegularGlass: g.isRegular, tint: Self.tint(of: entry)))
                 }
             }
         }
@@ -601,6 +613,7 @@ final class MaterialView: UIView {
         }
 
         let view = UIVisualEffectView(effect: effect)
+        if style.glass != nil, style.blur == nil, let tint = style.tint?.ui { Self.applyTint(tint, to: view) }
         // UIVisualEffectView self-manages its layout and ignores the manual
         // `layer.frame` poke MaterialView applies to other tracked views, so it
         // would otherwise stay 0×0 and collapse any hosted content. Track the
@@ -619,6 +632,39 @@ final class MaterialView: UIView {
             }
         }
         return view
+    }
+
+    /// A glass layer's tint (nil for blurs and untinted glass).
+    private static func tint(of entry: (typeKey: DSL.Model.Style.SType.Key, style: DSL.Model.Style.`Any`)) -> UIColor? {
+        guard entry.typeKey == .visualEffect, let effect: VisualEffect.Entity = entry.style.asConcreteEntity(),
+              effect.content.glass != nil, effect.content.blur == nil, effect.content.blurRadius == nil else { return nil }
+        return effect.content.tint?.ui
+    }
+
+    /// The colour over the glass (styles.md, Glass tint). iOS 26: the glass
+    /// effect's own `tintColor`, which the system blends into the glass the way
+    /// a tinted system control is. Earlier iOS: a view of that colour at the
+    /// bottom of the fallback blur's content, under any content hosted inside.
+    static let tintViewTag = 0x7417
+
+    static func applyTint(_ tint: UIColor?, to view: UIVisualEffectView) {
+        if #available(iOS 26.0, *), let glass = view.effect as? UIGlassEffect {
+            guard glass.tintColor != tint else { return }
+            let tinted = UIGlassEffect(style: .regular)
+            tinted.isInteractive = glass.isInteractive
+            tinted.tintColor = tint
+            view.effect = tinted
+            return
+        }
+        let existing = view.contentView.viewWithTag(tintViewTag)
+        guard let tint else { existing?.removeFromSuperview(); return }
+        let overlay = existing ?? UIView()
+        overlay.tag = tintViewTag
+        overlay.isUserInteractionEnabled = false
+        overlay.backgroundColor = tint
+        overlay.frame = view.contentView.bounds
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        if existing == nil { view.contentView.insertSubview(overlay, at: 0) }
     }
 
     static func cornerStyle(inMaterial material: DSL.Model.Style.Material) -> DSL.Model.Style.Corner.Entity? {

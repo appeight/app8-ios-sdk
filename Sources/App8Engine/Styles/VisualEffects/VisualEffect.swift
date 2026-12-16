@@ -19,6 +19,43 @@ extension DSL.Model.Style {
         /// With `blurRadius`: the edge where the blur has tapered to nothing.
         let taper: Edge?
 
+        /// A colour laid over glass (styles.md, Glass tint): iOS 26
+        /// `UIGlassEffect.tintColor`; earlier iOS draws it over the fallback
+        /// blur. Hex, themed colour, colour style id or colour expression. Since 0.7.27.
+        @Wrapped var tint: Color.Themed?
+
         enum Edge: String, Codable { case top, bottom, leading, trailing }
+
+        private enum CodingKeys: String, CodingKey { case blur, glass, container, blurRadius, taper, tint }
+
+        init(blur: BackgroundBlur? = nil, glass: Glass? = nil, container: Bool? = nil, blurRadius: CGFloat? = nil, taper: Edge? = nil) {
+            self.blur = blur
+            self.glass = glass
+            self.container = container
+            self.blurRadius = blurRadius
+            self.taper = taper
+            _tint = .none
+        }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            blur = try c.decodeIfPresent(BackgroundBlur.self, forKey: .blur)
+            glass = try c.decodeIfPresent(Glass.self, forKey: .glass)
+            container = try c.decodeIfPresent(Bool.self, forKey: .container)
+            blurRadius = try c.decodeIfPresent(CGFloat.self, forKey: .blurRadius)
+            taper = try c.decodeIfPresent(Edge.self, forKey: .taper)
+            // A mistyped tint is ignored (index.md, Unknown and mistyped values).
+            _tint = ((try? c.decodeIfPresent(Wrapped<Color.Themed>.self, forKey: .tint)) ?? nil) ?? .none
+        }
     }
+}
+
+extension DSL.Model.Style.VisualEffect: DSL.Model.Style.StylePointerResolvable {
+    mutating func resolveStylePointers(resolver: (String) -> (any DSL.Model.Style.Entity)?) {
+        _tint.resolvePointer(type: .key(.color), resolver: resolver)
+    }
+
+    func isResolved() -> Bool { tint?.isResolved() ?? true }
+
+    func unresolvedPointerIds() -> [String] { _tint.unresolvedPointerIds() }
 }
