@@ -163,6 +163,7 @@ final class A8: App8.DebugInstance {
         context.appBackground = AppBackgroundView.resolve(app.background, resolver: appService.styleResolver)
         MaterialView.defaultImageFillLoader = appService
         let root = App8RootViewController(app: app, context: context)
+        if let id = app.overlay?.component { root.overlay = (id, appService) }
 
         context.screenLoader = self
         let coordinator = FlowCoordinator(app: app, screenLoader: self, appService: appService, context: context)
@@ -200,6 +201,7 @@ final class A8: App8.DebugInstance {
         context.appBackground = AppBackgroundView.resolve(app.background, resolver: appService.styleResolver)
         MaterialView.defaultImageFillLoader = appService
         let root = App8RootViewController(app: app, context: context)
+        if let id = app.overlay?.component { root.overlay = (id, appService) }
 
         let coordinator = FlowCoordinator(
             app: app,

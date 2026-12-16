@@ -31,6 +31,25 @@ extension DSL.Model {
         let linkHosts: [String]?
         /// Links into the app, first match wins (routes.md). Since 0.7.27.
         let routes: SafeArray<Route>?
+        /// A component drawn above every screen, the tab bar and modals
+        /// (navigation.md, "App overlay"). Since 0.7.27.
+        let overlay: Overlay?
+
+        /// `overlay`: the id of a component in `components/` (or `{ "component": id }`).
+        struct Overlay: Decodable {
+            let component: String?
+
+            private enum CodingKeys: String, CodingKey { case component }
+
+            /// Lenient: anything else is no overlay.
+            init(from decoder: any Decoder) throws {
+                if let id = try? decoder.singleValueContainer().decode(String.self) {
+                    component = id.isEmpty ? nil : id
+                } else {
+                    component = (try? decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(String.self, forKey: .component)) ?? nil
+                }
+            }
+        }
 
         /// `{ "style": { "material": … } }`, the shape of a section layout's `background` without `padding`.
         struct Background: Decodable {
