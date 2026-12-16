@@ -26,6 +26,9 @@ public struct VariableDefinition: Codable, Sendable {
     public let type: VariableType
     public let initialValue: AnyCodableValue?
     public let computed: String?
+    /// The initial value is data (a navigation or route param), never an
+    /// expression, even when it contains `{{` (routes.md, What a link may do).
+    var initialValueIsLiteral = false
     /// External datasource reference (e.g., "datasources/listings")
     public let source: String?
     /// When true, the engine subscribes to streamDatasource() for live updates

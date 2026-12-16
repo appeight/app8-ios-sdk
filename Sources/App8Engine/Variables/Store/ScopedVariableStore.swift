@@ -125,7 +125,7 @@ public final class ScopedVariableStore: VariableStoreProtocol {
             }
 
             try updateComputedVariable(variable: variable)
-        } else if let rawValue = definition.rawInitialValue as? String, rawValue.contains("{{") {
+        } else if !definition.initialValueIsLiteral, let rawValue = definition.rawInitialValue as? String, rawValue.contains("{{") {
             // initialValue is an expression string — evaluate it against the current context
             do {
                 let node = try parser.parse(rawValue)
