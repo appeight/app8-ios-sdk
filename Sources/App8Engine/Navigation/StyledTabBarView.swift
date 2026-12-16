@@ -425,6 +425,19 @@ final class StyledTabBarView: UIView {
         return (layer.position.x - slotWidth / 2) / slotWidth
     }
 
+    /// The item in `slot` (window coordinates) as drawn now, without the bar's
+    /// background and selection: a bar drawn by a component gives its item's
+    /// own view; otherwise the slot of the items' layer.
+    func liftSnapshot(slot: CGRect) -> (view: UIView, frame: CGRect)? {
+        if style.component != nil {
+            guard let item = PopupAnchor.itemView(in: content, slot: slot) else { return nil }
+            return PopupAnchor.liftSnapshot(of: item)
+        }
+        let local = content.convert(slot, from: nil).intersection(content.bounds)
+        guard !local.isEmpty, let view = content.resizableSnapshotView(from: local, afterScreenUpdates: false, withCapInsets: .zero) else { return nil }
+        return (view, content.convert(local, to: nil))
+    }
+
     private var slotWidth: CGFloat { items.isEmpty ? 0 : bounds.width / CGFloat(items.count) }
 
     /// Draws the selection at fractional index `p` (animatable properties only).

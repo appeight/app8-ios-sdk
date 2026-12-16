@@ -32,6 +32,11 @@ final class App8DimmingPresentationController: UIPresentationController {
     /// then the anchor runs its tap).
     var onAnchorTap: (() -> Void)?
 
+    /// The lifted anchor as drawn when the popup opened: the anchor view
+    /// itself (its own shape and content, not what is behind it), in window
+    /// coordinates. Drawn above the dimming.
+    var liftSnapshot: UIView?
+
     /// Over the lifted anchor, above the dimming: takes the tap meant for it.
     private lazy var liftView: UIView = {
         let view = UIView()
@@ -149,19 +154,17 @@ final class App8DimmingPresentationController: UIPresentationController {
         if presentedViewController.additionalSafeAreaInsets != insets { presentedViewController.additionalSafeAreaInsets = insets }
     }
 
-    /// `lift`: the dimming leaves the anchor clear, and a tap on it is taken.
+    /// `lift`: the anchor view itself is drawn above the dimming (what is
+    /// behind it, a bar's glass or selection, stays dimmed), and a tap on it
+    /// is taken.
     private func applyLift() {
         guard presentation?.lift == true, let containerView, let anchor = anchorInContainer else { return }
-        if dimming != nil {
-            let hole = CAShapeLayer()
-            hole.frame = containerView.bounds
-            let path = UIBezierPath(rect: containerView.bounds)
-            path.append(UIBezierPath(rect: anchor))
-            hole.path = path.cgPath
-            hole.fillRule = .evenOdd
-            dimmingView.layer.mask = hole
-        }
         liftView.frame = anchor
+        if let snapshot = liftSnapshot, snapshot.superview !== liftView {
+            snapshot.isUserInteractionEnabled = false
+            liftView.addSubview(snapshot)
+        }
+        layoutLiftSnapshot()
         if liftView.superview == nil {
             if let presented = presentedView, presented.superview === containerView {
                 containerView.insertSubview(liftView, belowSubview: presented)
@@ -169,6 +172,13 @@ final class App8DimmingPresentationController: UIPresentationController {
                 containerView.addSubview(liftView)
             }
         }
+    }
+
+    /// The snapshot keeps its window frame inside the lift view.
+    private func layoutLiftSnapshot() {
+        guard let snapshot = liftSnapshot, let containerView, let windowFrame = presentation?.liftSnapshotFrame else { return }
+        let inContainer = containerView.convert(windowFrame, from: nil)
+        snapshot.frame = inContainer.offsetBy(dx: -liftView.frame.minX, dy: -liftView.frame.minY)
     }
 
     @objc private func handleAnchorTap() {
@@ -238,13 +248,7 @@ final class App8DimmingPresentationController: UIPresentationController {
         layoutPresentedAndShadow()
         if presentation?.lift == true, let anchor = anchorInContainer {
             liftView.frame = anchor
-            (dimmingView.layer.mask as? CAShapeLayer).map { mask in
-                guard let containerView else { return }
-                mask.frame = containerView.bounds
-                let path = UIBezierPath(rect: containerView.bounds)
-                path.append(UIBezierPath(rect: anchor))
-                mask.path = path.cgPath
-            }
+            layoutLiftSnapshot()
         }
     }
 

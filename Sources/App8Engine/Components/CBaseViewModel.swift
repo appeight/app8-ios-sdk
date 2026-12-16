@@ -1351,6 +1351,25 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         case .deletePhoto:
             runDeletePhoto(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()))
 
+        case .copyToClipboard:
+            let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
+            if let text = SystemActions.clipboardText(action.value.map { resolveActionValue($0.value, context: ctx) }) {
+                SystemActions.writeClipboard(text)
+            }
+
+        case .share:
+            let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
+            runShare(action, context: ctx, store: store)
+
+        case .wait:
+            let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
+            let seconds = SystemActions.seconds(action.seconds.map { resolveActionValue($0.value, context: ctx) })
+            let then = action.then?.actions ?? []
+            WaitTimers.start(id: action.id, screen: screenScopeStore, seconds: seconds) { [weak self] in
+                guard let self else { return }
+                for next in then { self.executeAction(next, context: ctx, store: store) }
+            }
+
         case .executeFunction, .complete:
             break
         }

@@ -22,6 +22,8 @@ final class App8TransitionManager: NSObject, UIViewControllerTransitioningDelega
     var requestDismiss: (() -> Void)?
     /// An anchored popup with `lift`: a tap on its anchor.
     var onAnchorTap: (() -> Void)?
+    /// The lifted anchor drawn above the dimming (anchored popup with `lift`).
+    var liftSnapshot: UIView?
 
     private var interactiveDriver: App8InteractiveTransitionDriver?
     private(set) weak var presentationController: App8DimmingPresentationController?
@@ -84,6 +86,7 @@ final class App8TransitionManager: NSObject, UIViewControllerTransitioningDelega
         )
         controller.onBackdropTap = { [weak self] in self?.requestDismiss?() }
         controller.onAnchorTap = onAnchorTap
+        controller.liftSnapshot = liftSnapshot
         // A frame-driven sheet plays out its own dismissal, then asks us to clear
         // the modal bookkeeping (no separate animator runs for it).
         controller.onInteractiveDismiss = { [weak self] in self?.onDismissCompleted?() }

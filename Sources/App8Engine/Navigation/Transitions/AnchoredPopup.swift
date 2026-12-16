@@ -104,6 +104,11 @@ enum PopupAnchor {
     /// The topmost visible view of component `id` under `root`, and its frame in
     /// window coordinates. Nil when it is hidden or off screen.
     static func componentFrame(_ id: String, in root: UIView) -> CGRect? {
+        componentView(id, in: root).map { $0.convert($0.bounds, to: nil) }
+    }
+
+    /// The topmost visible view of component `id` under `root`, when on screen.
+    static func componentView(_ id: String, in root: UIView) -> UIView? {
         guard let window = root.window else { return nil }
         var found: UIView?
         func visit(_ view: UIView) {
@@ -113,9 +118,33 @@ enum PopupAnchor {
         }
         visit(root)
         guard let view = found, view.bounds.width > 0, view.bounds.height > 0 else { return nil }
-        let frame = view.convert(view.bounds, to: nil)
-        guard frame.intersects(window.bounds) else { return nil }
-        return frame
+        guard view.convert(view.bounds, to: nil).intersects(window.bounds) else { return nil }
+        return view
+    }
+
+    /// A lifted anchor as drawn now: `view` alone, its own shape and content
+    /// (what lies behind it is not in it), with its window frame.
+    static func liftSnapshot(of view: UIView) -> (view: UIView, frame: CGRect)? {
+        guard let snapshot = view.snapshotView(afterScreenUpdates: false) else { return nil }
+        return (snapshot, view.convert(view.bounds, to: nil))
+    }
+
+    /// Of the views under `root` whose middle lies in `slot` (window
+    /// coordinates) and that fit in it, the largest: a bar item's own view.
+    static func itemView(in root: UIView, slot: CGRect) -> UIView? {
+        var best: (view: UIView, area: CGFloat)?
+        func visit(_ view: UIView) {
+            guard !view.isHidden, view.alpha > 0.01 else { return }
+            let f = view.convert(view.bounds, to: nil)
+            if view !== root, slot.contains(CGPoint(x: f.midX, y: f.midY)), f.width <= slot.width + 1, f.width > 0, f.height > 0 {
+                let area = f.width * f.height
+                if area > (best?.area ?? 0) { best = (view, area) }
+                return
+            }
+            view.subviews.forEach(visit)
+        }
+        visit(root)
+        return best?.view
     }
 
     /// Runs what a tap at `point` (window coordinates) runs: the first control

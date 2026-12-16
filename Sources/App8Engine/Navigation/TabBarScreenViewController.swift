@@ -1063,6 +1063,26 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
         return tabBar.convert(CGRect(x: slot * CGFloat(index), y: 0, width: slot, height: tabBar.bounds.height - tabBar.safeAreaInsets.bottom), to: nil)
     }
 
+    /// Tab `id`'s item as drawn now, for a lifted anchor: the item's own icon
+    /// and label (and shape), without the bar's glass or selection behind it.
+    func liftSnapshot(ofTab id: String) -> (view: UIView, frame: CGRect)? {
+        guard let slot = anchorFrame(ofTab: id) else { return nil }
+        if let bar = styledBar {
+            return bar.liftSnapshot(slot: slot)
+        }
+        var buttons: [UIView] = []
+        func collect(_ v: UIView) {
+            for sub in v.subviews where !sub.isHidden && sub.alpha > 0.01 {
+                if sub is UIControl, sub.bounds.width > 20 { buttons.append(sub) } else { collect(sub) }
+            }
+        }
+        collect(tabBar)
+        if let button = buttons.first(where: { $0.convert($0.bounds, to: nil).contains(CGPoint(x: slot.midX, y: slot.midY)) }) {
+            return PopupAnchor.liftSnapshot(of: button)
+        }
+        return nil
+    }
+
     /// A tap on a lifted tab anchor: the tab is selected as a tap on the bar selects it.
     func tapTabFromAnchor(_ id: String) {
         guard let index = tabIds.firstIndex(of: id), let controllers = viewControllers, controllers.indices.contains(index) else { return }

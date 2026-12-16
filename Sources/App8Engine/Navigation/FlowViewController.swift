@@ -205,6 +205,7 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
     ) async throws {
         // An anchored popup opens only beside an anchor on screen.
         var transition = transition
+        var liftedAnchor: UIView?
         if let anchor = transition?.presentation?.anchor {
             guard let frame = anchorFrame(of: anchor) else {
                 context.logger.warning("presentation.anchor: \(anchor.component.map { "component '\($0)'" } ?? anchor.tab.map { "tab '\($0)'" } ?? "nothing") is not on screen; the popup does not open")
@@ -212,6 +213,10 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
                 return
             }
             transition?.presentation?.anchorFrame = frame
+            if transition?.presentation?.lift == true, let lifted = liftSnapshot(of: anchor) {
+                liftedAnchor = lifted.view
+                transition?.presentation?.liftSnapshotFrame = lifted.frame
+            }
         }
         let screenComponent = try await screenLoader.loadScreen(id: screenId)
         let screenVC = await appService.renderScreen(screenComponent, screenId: screenId, params: params.isEmpty ? nil : params)
@@ -243,6 +248,7 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
             modalVC.transitioningDelegate = manager
             modalVC.transitionManager = manager   // strong retention (delegate is weak)
             manager.requestDismiss = { [weak modalVC] in modalVC?.dismiss(animated: true) }
+            manager.liftSnapshot = liftedAnchor
             manager.onDismissCompleted = { [weak self] in
                 self?.presentedModal = nil
                 NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)
@@ -318,6 +324,16 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
         guard let id = anchor.component, !id.isEmpty else { return nil }
         let root: UIView = presentedModal?.view ?? view
         return PopupAnchor.componentFrame(id, in: root)
+    }
+
+    /// A lifted anchor as drawn now (its own view only) and its window frame.
+    func liftSnapshot(of anchor: DSL.Model.ScreenTransition.ModalAnchor) -> (view: UIView, frame: CGRect)? {
+        if let tab = anchor.tab {
+            return tabBarScreenController?.liftSnapshot(ofTab: tab)
+        }
+        guard let id = anchor.component, !id.isEmpty else { return nil }
+        let root: UIView = presentedModal?.view ?? view
+        return PopupAnchor.componentView(id, in: root).flatMap(PopupAnchor.liftSnapshot(of:))
     }
 
     /// True when the tab bar shown has `tab` (or the route names none).

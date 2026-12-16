@@ -487,6 +487,42 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(try overlay(#""tipLayer""#), "tipLayer")
         XCTAssertEqual(try overlay(#"{ "component": "tipLayer" }"#), "tipLayer")
         XCTAssertNil(try overlay("5"), "anything else: no overlay, the app still loads")
+        func level(_ json: String) throws -> DSL.Model.App.Overlay.Level? {
+            try JSONDecoder().decode(DSL.Model.App.self, from: Data("{ \"overlay\": \(json) }".utf8)).overlay?.level
+        }
+        XCTAssertEqual(try level(#""tipLayer""#), .top)
+        XCTAssertEqual(try level(#"{ "component": "tipLayer", "level": "belowModals" }"#), .belowModals)
+        XCTAssertEqual(try level(#"{ "component": "tipLayer", "level": "middle" }"#), .top, "an unknown level is top")
+    }
+
+    func testOverlayBelowModalsIsInTheAppsWindowUnderAModal() async throws {
+        let overlay: [String: Any] = ["type": "view", "id": "tipLayer", "content": [
+            "layout": ["top": 0, "leading": 0, "trailing": 0, "bottom": 0],
+            "children": [["type": "view", "id": "tipClose", "content": [
+                "layout": ["top": 400, "leading": 20, "width": 80, "height": 44],
+                "style": ["backgroundColor": "#333333"],
+                "actions": ["tap": [["type": "updateVariable", "variableName": "showTip", "value": false]]],
+            ] as [String: Any]]],
+        ] as [String: Any]]
+        _ = try await start(Self.envelope(tabs: ["tabs": Self.threeTabs],
+                                          app: ["overlay": ["component": "tipLayer", "level": "belowModals"],
+                                                "variables": ["showTip": ["type": "boolean", "initialValue": true]]],
+                                          components: [overlay]))
+        let root = try XCTUnwrap(window.rootViewController as? App8RootViewController)
+        XCTAssertNil(root.overlayWindow, "no window of its own")
+        let overlayView = try XCTUnwrap(root.overlayView)
+        XCTAssertTrue(root.view.subviews.last === overlayView, "above every screen and the tab bar")
+        let modal = UIViewController()
+        modal.modalPresentationStyle = .overFullScreen
+        root.present(modal, animated: false)
+        try await wait(0.3)
+        // The rest needs UIKit to run the presentation (a test host with a window scene).
+        guard modal.view.window === window else { return }
+        let modalInWindow = modal.view.convert(modal.view.bounds, to: nil)
+        XCTAssertTrue(modalInWindow.contains(CGPoint(x: 50, y: 420)))
+        let hit = window.hitTest(CGPoint(x: 50, y: 420), with: nil)
+        XCTAssertTrue(hit?.isDescendant(of: modal.view) == true, "the modal is above the overlay; hit \(String(describing: hit))")
+        modal.dismiss(animated: false)
     }
 
     // MARK: - 5. Anchored popup
@@ -604,6 +640,23 @@ final class ShellTests: XCTestCase {
         XCTAssertFalse(mask.path?.contains(CGPoint(x: 2, y: 2)) == true, "beside the pointer, above the card, is clear")
         let lift = try XCTUnwrap(all(container).first { $0.accessibilityIdentifier == "app8.popupAnchor" })
         XCTAssertEqual(lift.convert(lift.bounds, to: nil), anchorFrame)
+        // The anchor view itself is drawn above the dimming; the dimming has no hole (0.7.27 correction).
+        let snapshot = try XCTUnwrap(lift.subviews.first, "the anchor's own snapshot is above the dimming")
+        XCTAssertEqual(snapshot.convert(snapshot.bounds, to: nil), anchorFrame)
+        let dimming = try XCTUnwrap(all(container).first { $0.accessibilityIdentifier == "app8.dimming" })
+        XCTAssertNil(dimming.layer.mask, "what is behind the anchor stays dimmed")
+    }
+
+    func testLiftedTabItemIsTheItemAloneInAComponentBar() {
+        let root = UIView(frame: CGRect(x: 0, y: 0, width: 300, height: 64))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 300, height: 600))
+        window.addSubview(root)
+        let marker = UIView(frame: CGRect(x: 104, y: 8, width: 92, height: 48))
+        let cells = (0..<3).map { UIView(frame: CGRect(x: CGFloat($0) * 100, y: 0, width: 100, height: 64)) }
+        root.addSubview(marker)
+        cells.forEach(root.addSubview)
+        let slot = root.convert(CGRect(x: 100, y: 0, width: 100, height: 64), to: nil)
+        XCTAssertTrue(PopupAnchor.itemView(in: root, slot: slot) === cells[1], "the item's own view, not the selection beside it")
     }
 
     func testAnchoredPopupWithoutItsAnchorDoesNotOpenAndRunsOnFailure() async throws {

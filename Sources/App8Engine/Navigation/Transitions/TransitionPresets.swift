@@ -96,6 +96,8 @@ extension DSL.Model.ScreenTransition {
         var lift = false
         /// The anchor's frame in window coordinates, measured when the popup opens.
         var anchorFrame: CGRect? = nil
+        /// The lifted anchor's snapshot frame in window coordinates (`lift`).
+        var liftSnapshotFrame: CGRect? = nil
 
         /// The presented container frame within `bounds`, honoring the safe area
         /// (unless ignored), margins, alignment, and an optional keyboard inset

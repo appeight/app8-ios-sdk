@@ -178,6 +178,11 @@ extension DSL.Model {
         /// deletePhoto: the `photo://` reference (expression).
         var ref: String?
 
+        /// wait: the delay in seconds (number or expression).
+        var seconds: AnyCodableValue?
+        /// wait: a name; a wait with the same id on the same screen starts again.
+        var id: String?
+
         enum URLPresentation: String, Decodable, Sendable {
             case external   // Default: hand off to system (UIApplication.shared.open) — Safari app, Phone, Mail, etc.
             case sheet      // In-app SFSafariViewController presented as a sheet
@@ -287,6 +292,11 @@ extension DSL.Model {
             // Photos (photos.md): camera / library into a stored `photo://` reference
             case capturePhoto
             case deletePhoto
+
+            // System (actions.md, 0.7.27)
+            case copyToClipboard          // `value` onto the system clipboard
+            case share                    // System share sheet with `items`; onSuccess / onCancel
+            case wait                     // `then` after `seconds`; same `id` restarts
 
             /// Variable-store actions run by `VariableActionHandler`.
             var isVariableAction: Bool {

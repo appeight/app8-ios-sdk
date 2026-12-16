@@ -38,15 +38,22 @@ extension DSL.Model {
         /// `overlay`: the id of a component in `components/` (or `{ "component": id }`).
         struct Overlay: Decodable {
             let component: String?
+            /// `top` (default): above modals too. `belowModals`: under popups,
+            /// sheets and their dimming, above every screen and the tab bar.
+            var level: Level = .top
 
-            private enum CodingKeys: String, CodingKey { case component }
+            enum Level: String, Decodable { case top, belowModals }
 
-            /// Lenient: anything else is no overlay.
+            private enum CodingKeys: String, CodingKey { case component, level }
+
+            /// Lenient: anything else is no overlay; an unknown level is `top`.
             init(from decoder: any Decoder) throws {
                 if let id = try? decoder.singleValueContainer().decode(String.self) {
                     component = id.isEmpty ? nil : id
                 } else {
-                    component = (try? decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(String.self, forKey: .component)) ?? nil
+                    let c = try? decoder.container(keyedBy: CodingKeys.self)
+                    component = (try? c?.decodeIfPresent(String.self, forKey: .component)) ?? nil
+                    level = ((try? c?.decodeIfPresent(Level.self, forKey: .level)) ?? nil) ?? .top
                 }
             }
         }
