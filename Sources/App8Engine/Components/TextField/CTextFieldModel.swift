@@ -68,6 +68,36 @@ extension DSL.Model.Component {
 
             /// Clear button mode
             let clearButtonMode: ClearButtonMode?
+
+            /// Spell checking (default true). False also switches off
+            /// autocorrection and the prediction bar above the keyboard.
+            let spellCheck: Bool?
+
+            /// Where the text starts and ends inside the field, numbers or
+            /// expressions followed live (a text that ends before a chip or a
+            /// button laid over the field). Each edge set wins over
+            /// `style.padding` for that edge.
+            let textInsets: TextInsets?
+        }
+
+        /// `textInsets`: `leading`, `trailing`, `top`, `bottom`, each a number
+        /// or an expression.
+        struct TextInsets: Decodable, Sendable {
+            let leading: String?
+            let trailing: String?
+            let top: String?
+            let bottom: String?
+
+            enum CodingKeys: String, CodingKey { case leading, trailing, top, bottom }
+
+            init(from decoder: any Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                func edge(_ key: CodingKeys) -> String? { (try? c.decodeScalarOrExpressionIfPresent(forKey: key)) ?? nil }
+                leading = edge(.leading)
+                trailing = edge(.trailing)
+                top = edge(.top)
+                bottom = edge(.bottom)
+            }
         }
 
         /// Clear button display mode

@@ -142,6 +142,17 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
             textField.autocorrectionType = autocorrect ? .yes : .no
         }
 
+        // spellCheck false: no spelling marks, no autocorrection, no prediction bar.
+        if properties.spellCheck == false {
+            textField.spellCheckingType = .no
+            textField.autocorrectionType = .no
+            textField.inlinePredictionType = .no
+        } else if properties.spellCheck == true {
+            textField.spellCheckingType = .yes
+        }
+
+        applyTextInsets(properties.textInsets)
+
         if let clearMode = properties.clearButtonMode {
             textField.clearButtonMode = clearMode.uiMode
         }
@@ -267,11 +278,32 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
 
         if let padding = style?.padding {
             let resolved = padding.resolve(defaultTop: 0, defaultLeft: 12, defaultBottom: 0, defaultRight: 12)
-            leadingConstraint?.constant = resolved.left
-            trailingConstraint?.constant = -resolved.right
-            topConstraint?.constant = resolved.top
-            bottomConstraint?.constant = -resolved.bottom
+            styleInsets = (resolved.top, resolved.left, resolved.bottom, resolved.right)
         }
+        applyTextInsets(viewModel?.currentProperties.textInsets)
+    }
+
+    /// The insets from `style.padding` (12 left and right by default).
+    private var styleInsets: (top: CGFloat, left: CGFloat, bottom: CGFloat, right: CGFloat) = (0, 12, 0, 12)
+
+    /// `textInsets` over `style.padding`, edge by edge; expressions resolve in
+    /// the field's scope and follow their variables (applyProperties runs on
+    /// every change).
+    private func applyTextInsets(_ insets: DSL.Model.Component.TextField.TextInsets?) {
+        func value(_ raw: String?) -> CGFloat? {
+            guard let raw else { return nil }
+            if let n = Double(raw) { return CGFloat(n) }
+            return viewModel?.resolvePropertyToFloat(raw)
+        }
+        // The field's leading and trailing anchors (padding left / right as before).
+        let left = value(insets?.leading) ?? styleInsets.left
+        let right = value(insets?.trailing) ?? styleInsets.right
+        let top = value(insets?.top) ?? styleInsets.top
+        let bottom = value(insets?.bottom) ?? styleInsets.bottom
+        if leadingConstraint?.constant != left { leadingConstraint?.constant = left }
+        if trailingConstraint?.constant != -right { trailingConstraint?.constant = -right }
+        if topConstraint?.constant != top { topConstraint?.constant = top }
+        if bottomConstraint?.constant != -bottom { bottomConstraint?.constant = -bottom }
     }
 
     private func applyTextStyle(_ textModel: DSL.Model.Style.TextModel) {

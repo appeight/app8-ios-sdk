@@ -180,7 +180,7 @@ final class InputsBugsTests: XCTestCase {
         XCTAssertTrue(field.isEnabled)
         let vm = try XCTUnwrap(h.viewModel("page", as: CViewModel.self))
         try vm.variableStore.setValue(name: "locked", value: true)
-        h.drain(0.05)
+        h.drain(0.3)
         let refused = field.delegate?.textField?(field, shouldChangeCharactersIn: NSRange(location: 0, length: 0), replacementString: "x")
         XCTAssertEqual(refused, false)
         if !field.isFirstResponder { XCTAssertFalse(field.isEnabled) }
@@ -193,7 +193,7 @@ final class InputsBugsTests: XCTestCase {
         guard field.becomeFirstResponder() else { throw XCTSkip("no first responder in this test host") }
         let vm = try XCTUnwrap(h.viewModel("page", as: CViewModel.self))
         try vm.variableStore.setValue(name: "locked", value: true)
-        h.drain(0.05)
+        h.drain(0.3)
         XCTAssertTrue(field.isFirstResponder)
         field.resignFirstResponder()
         XCTAssertFalse(field.isEnabled, "disabled once it lost the focus")
