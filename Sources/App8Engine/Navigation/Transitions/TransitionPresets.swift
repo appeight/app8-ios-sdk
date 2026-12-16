@@ -82,6 +82,14 @@ extension DSL.Model.ScreenTransition {
         var shadow: DSL.Model.Style.Shadow?
         var ignoresSafeArea: Bool
         var avoidsKeyboard: Bool
+        /// Anchored popup (AnchoredPopup.swift): nil without an anchor.
+        var anchor: ModalAnchor? = nil
+        var edge: AnchorEdge = .top
+        var spacing: CGFloat = 8
+        var pointer: ModalPointer? = nil
+        var lift = false
+        /// The anchor's frame in window coordinates, measured when the popup opens.
+        var anchorFrame: CGRect? = nil
 
         /// The presented container frame within `bounds`, honoring the safe area
         /// (unless ignored), margins, alignment, and an optional keyboard inset
@@ -113,6 +121,15 @@ extension DSL.Model.ScreenTransition {
             case .center, .leading, .trailing: y = available.midY - size.height / 2
             }
             return CGRect(x: x, y: y, width: size.width, height: size.height)
+        }
+
+        /// The card's size in the available area (the safe area less `margin`).
+        func size(in bounds: CGRect, safeArea: UIEdgeInsets) -> CGSize {
+            var available = ignoresSafeArea ? bounds : bounds.inset(by: safeArea)
+            available = available.inset(by: UIEdgeInsets(top: margin.top, left: margin.leading, bottom: margin.bottom, right: margin.trailing))
+            let w = min(resolve(width, available: available.width, cross: nil), available.width)
+            let h = min(resolve(height, available: available.height, cross: w), available.height)
+            return CGSize(width: max(0, w), height: max(0, h))
         }
 
         private func resolve(_ dimension: ModalDimension, available: CGFloat, cross: CGFloat?) -> CGFloat {
@@ -246,11 +263,17 @@ extension DSL.Model.ScreenTransition {
             width: m.width ?? .fraction(0.86),
             height: m.height ?? .ratio(0.62),
             align: m.align ?? .center,
-            margin: m.margin ?? .zero,
+            // An anchored popup keeps 16 from the screen edges unless told otherwise.
+            margin: m.margin ?? (m.anchor != nil ? ModalInsets(top: 16, bottom: 16, leading: 16, trailing: 16) : .zero),
             corner: m.corner,
             shadow: m.shadow,
             ignoresSafeArea: m.ignoresSafeArea ?? false,
-            avoidsKeyboard: m.avoidsKeyboard ?? true
+            avoidsKeyboard: m.avoidsKeyboard ?? true,
+            anchor: m.anchor,
+            edge: m.edge ?? .top,
+            spacing: CGFloat(m.spacing ?? 8),
+            pointer: m.pointer,
+            lift: m.lift ?? false
         )
     }
 
@@ -261,7 +284,7 @@ extension DSL.Model.ScreenTransition {
         switch preset {
         case .popup:
             return ModalPresentation(
-                width: .fraction(0.86), height: .ratio(0.62), align: .center, margin: .zero,
+                width: .fraction(0.86), height: .ratio(0.62), align: .center, margin: nil,
                 corner: .init(radius: .fixed(28), curve: .continuous),
                 shadow: defaultModalShadow, ignoresSafeArea: false, avoidsKeyboard: true
             )

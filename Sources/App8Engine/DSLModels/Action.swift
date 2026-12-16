@@ -109,6 +109,9 @@ extension DSL.Model {
         /// request / reloadDatasource: run on failure (request: any other
         /// status, or status 0 for a network failure / timeout / host rejection).
         var onError: ActionList?
+        /// navigation: runs when the screen cannot open, e.g. an anchored
+        /// popup whose anchor is not on screen (transitions.md, Anchored popup).
+        var onFailure: ActionList?
 
         // Operations
         /// runOperation: name in `app.operations`.
@@ -123,6 +126,8 @@ extension DSL.Model {
         // Tab selection
         var tabIndex: Int?                         // Index of tab to select (0-based)
         var tabId: String?                         // ID of tab to select (alternative to index)
+        /// selectTab: on the selected tab, pop to its root, else scroll to the top (actions.md, Select Tab). Since 0.7.27.
+        var reselect: Bool?
 
         // Alert
         var alertTitle: String?                    // Alert title

@@ -44,6 +44,9 @@ extension DSL.Model.Component {
             /// its own key: `style` is the entity's (empty) component style.
             let tabBarStyle: DSL.Model.TabBarContent.TabBarStyle?
 
+            /// `tabTransition` (tab-bar-screen.md, Tab transition). Since 0.7.27.
+            let tabTransition: DSL.Model.TabBarContent.TabTransition?
+
             // MARK: - EntityContent conformance
 
             var properties: EmptyProperties { EmptyProperties() }
@@ -71,6 +74,7 @@ extension DSL.Model.Component {
                 case barStyle
                 case selectionIndicatorColor
                 case style
+                case tabTransition
             }
 
             init(from decoder: Decoder) throws {
@@ -84,6 +88,7 @@ extension DSL.Model.Component {
                 barStyle = try? container.decodeIfPresent(DSL.Model.TabBarContent.BarStyle.self, forKey: .barStyle)
                 selectionIndicatorColor = try? container.decodeIfPresent(String.self, forKey: .selectionIndicatorColor)
                 tabBarStyle = (try? container.decodeIfPresent(DSL.Model.TabBarContent.TabBarStyle.self, forKey: .style)) ?? nil
+                tabTransition = (try? container.decodeIfPresent(DSL.Model.TabBarContent.TabTransition.self, forKey: .tabTransition)) ?? nil
             }
         }
 

@@ -237,7 +237,8 @@ final class FlowCoordinator {
                 style: style,
                 detents: detents,
                 grabber: grabber,
-                transition: request.transition
+                transition: request.transition,
+                onFailure: request.onFailure
             )
             emitVisibleContext()
 

@@ -26,6 +26,19 @@ final class App8DimmingPresentationController: UIPresentationController {
     /// out, so the presenter can tear the modal down and clear its bookkeeping.
     var onInteractiveDismiss: (() -> Void)?
 
+    /// An anchored popup with `lift`: a tap on its anchor (closes the popup,
+    /// then the anchor runs its tap).
+    var onAnchorTap: (() -> Void)?
+
+    /// Over the lifted anchor, above the dimming: takes the tap meant for it.
+    private lazy var liftView: UIView = {
+        let view = UIView()
+        view.backgroundColor = .clear
+        view.accessibilityIdentifier = "app8.popupAnchor"
+        view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleAnchorTap)))
+        return view
+    }()
+
     /// Bottom overlap of the keyboard with the container, tracked for avoidance.
     private var keyboardOverlap: CGFloat = 0
 
@@ -83,12 +96,71 @@ final class App8DimmingPresentationController: UIPresentationController {
 
     override var frameOfPresentedViewInContainerView: CGRect {
         guard let containerView else { return .zero }
+        if let layout = anchoredLayout() { return layout.frame }
         guard let presentation else { return containerView.bounds }
         return presentation.frame(
             in: containerView.bounds,
             safeArea: containerView.safeAreaInsets,
             keyboardHeight: keyboardOverlap
         )
+    }
+
+    // MARK: - Anchored popup (AnchoredPopup.swift)
+
+    /// The anchor's frame in the container, when the popup is anchored.
+    private var anchorInContainer: CGRect? {
+        guard let containerView, let frame = presentation?.anchorFrame else { return nil }
+        return containerView.convert(frame, from: nil)
+    }
+
+    private func anchoredLayout() -> AnchoredPopupLayout? {
+        guard let containerView, let presentation, let anchor = anchorInContainer else { return nil }
+        let size = presentation.size(in: containerView.bounds, safeArea: containerView.safeAreaInsets)
+        let radius = presentation.corner?.resolvedRadius(in: size) ?? 0
+        return AnchoredPopupLayout.make(anchor: anchor, cardSize: size, bounds: containerView.bounds,
+                                        safeArea: containerView.safeAreaInsets, presentation: presentation, cornerRadius: radius)
+    }
+
+    /// The card's outline with its pointer as the presented view's mask, and
+    /// room for the pointer outside the screen's safe area.
+    private func applyAnchoredChrome(_ layout: AnchoredPopupLayout) {
+        guard let presentedView, let presentation else { return }
+        let radius = presentation.corner?.resolvedRadius(in: layout.card.size) ?? 0
+        let mask = (presentedView.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
+        mask.frame = CGRect(origin: .zero, size: layout.frame.size)
+        mask.path = layout.path(cornerRadius: radius, curve: presentation.corner?.curve.ca ?? .continuous).cgPath
+        presentedView.layer.mask = mask
+        presentedView.layer.cornerRadius = 0
+        presentedView.layer.masksToBounds = false
+        let ph = CGFloat(presentation.pointer?.height ?? 0)
+        let insets = UIEdgeInsets(top: layout.edge == .bottom ? ph : 0, left: 0, bottom: layout.edge == .top ? ph : 0, right: 0)
+        if presentedViewController.additionalSafeAreaInsets != insets { presentedViewController.additionalSafeAreaInsets = insets }
+    }
+
+    /// `lift`: the dimming leaves the anchor clear, and a tap on it is taken.
+    private func applyLift() {
+        guard presentation?.lift == true, let containerView, let anchor = anchorInContainer else { return }
+        if dimming != nil {
+            let hole = CAShapeLayer()
+            hole.frame = containerView.bounds
+            let path = UIBezierPath(rect: containerView.bounds)
+            path.append(UIBezierPath(rect: anchor))
+            hole.path = path.cgPath
+            hole.fillRule = .evenOdd
+            dimmingView.layer.mask = hole
+        }
+        liftView.frame = anchor
+        if liftView.superview == nil {
+            if let presented = presentedView, presented.superview === containerView {
+                containerView.insertSubview(liftView, belowSubview: presented)
+            } else {
+                containerView.addSubview(liftView)
+            }
+        }
+    }
+
+    @objc private func handleAnchorTap() {
+        onAnchorTap?()
     }
 
     // MARK: - Presentation lifecycle
@@ -109,8 +181,9 @@ final class App8DimmingPresentationController: UIPresentationController {
             applyShadowChrome()
         }
         applyContainerChrome()
+        applyLift()
 
-        if presentation?.avoidsKeyboard == true {
+        if presentation?.avoidsKeyboard == true, presentation?.anchorFrame == nil {
             observeKeyboard()
         }
 
@@ -149,6 +222,16 @@ final class App8DimmingPresentationController: UIPresentationController {
         super.containerViewWillLayoutSubviews()
         if let containerView { dimmingView.frame = containerView.bounds }
         layoutPresentedAndShadow()
+        if presentation?.lift == true, let anchor = anchorInContainer {
+            liftView.frame = anchor
+            (dimmingView.layer.mask as? CAShapeLayer).map { mask in
+                guard let containerView else { return }
+                mask.frame = containerView.bounds
+                let path = UIBezierPath(rect: containerView.bounds)
+                path.append(UIBezierPath(rect: anchor))
+                mask.path = path.cgPath
+            }
+        }
     }
 
     // MARK: - Chrome
@@ -157,6 +240,10 @@ final class App8DimmingPresentationController: UIPresentationController {
     /// hugs, for a clean sheet).
     private func applyContainerChrome() {
         guard let presentation, let presentedView else { return }
+        if let layout = anchoredLayout() {
+            applyAnchoredChrome(layout)
+            return
+        }
         presentedView.layer.maskedCorners = maskedCorners(for: presentation.align)
         if let corner = presentation.corner {
             presentedView.layer.cornerCurve = corner.curve.ca
@@ -191,6 +278,11 @@ final class App8DimmingPresentationController: UIPresentationController {
 
         let frame = frameOfPresentedViewInContainerView
         presentedView?.frame = frame
+        if let layout = anchoredLayout() {
+            applyAnchoredChrome(layout)
+            syncShadow(to: frame)
+            return
+        }
         if let corner = presentation?.corner {
             // Keep the card's clip radius correct under resize / keyboard.
             presentedView?.layer.cornerRadius = corner.resolvedRadius(in: frame.size)
@@ -203,6 +295,11 @@ final class App8DimmingPresentationController: UIPresentationController {
         guard let presentation, presentation.shadow != nil else { return }
         shadowView.transform = .identity
         shadowView.frame = frame
+        if let layout = anchoredLayout() {
+            let r = presentation.corner?.resolvedRadius(in: layout.card.size) ?? 0
+            shadowView.layer.shadowPath = layout.path(cornerRadius: r).cgPath
+            return
+        }
         let radius = presentation.corner?.resolvedRadius(in: frame.size) ?? 0
         shadowView.layer.shadowPath = UIBezierPath(
             roundedRect: CGRect(origin: .zero, size: frame.size), cornerRadius: radius

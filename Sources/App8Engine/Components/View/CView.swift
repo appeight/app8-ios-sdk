@@ -682,11 +682,20 @@ class CView: App8BaseView<DSL.Model.Component.View.C>, CViewProtocol, StreamingU
     }
 
     @objc private func handlePanBinding(_ g: UIPanGestureRecognizer) {
-        viewModel?.applyPanGesture(
-            translation: g.translation(in: self),
-            velocity: g.velocity(in: self),
-            location: g.location(in: self)
-        )
+        handlePan(g.state, translation: g.translation(in: self), velocity: g.velocity(in: self), location: g.location(in: self))
+    }
+
+    /// One step of the pan: its variables, then the action list of its phase.
+    func handlePan(_ state: UIGestureRecognizer.State, translation: CGPoint, velocity: CGPoint, location: CGPoint) {
+        viewModel?.applyPanGesture(translation: translation, velocity: velocity, location: location)
+        let phase: DSL.Model.Gestures.Pan.Phase
+        switch state {
+        case .began: phase = .began
+        case .changed: phase = .changed
+        case .ended, .cancelled, .failed: phase = .ended
+        default: return
+        }
+        viewModel?.runPanActions(phase, translation: translation, velocity: velocity, location: location)
     }
 
     @objc private func handleTapBinding(_ g: UITapGestureRecognizer) {
@@ -748,8 +757,12 @@ extension CView: UIGestureRecognizerDelegate {
     /// `velocityX`, or the Y set) begins only for a drag along that axis, so a
     /// vertical drag over a horizontal compare split still scrolls the screen.
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer === panBindingGesture, let g = gestureRecognizer as? UIPanGestureRecognizer,
-              let axis = viewModel?.component.gestures?.pan.flatMap(Self.panAxis) else {
+        guard gestureRecognizer === panBindingGesture, let g = gestureRecognizer as? UIPanGestureRecognizer else {
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
+        // The back swipe's edge zone (BackSwipeEdge): the screen's back swipe takes a drag starting there.
+        if BackSwipeEdge.claims(g, in: self) { return false }
+        guard let axis = viewModel?.component.gestures?.pan.flatMap(Self.panAxis) else {
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
         let v = g.velocity(in: self)
@@ -792,4 +805,9 @@ extension CView: ReuseRefreshable {
 
 extension CView: ContextMenuHost {
     var contextMenuViewModel: ComponentViewModelAbstract? { viewModel }
+}
+
+extension CView: AnchorTapForwarding {
+    /// A tap passed through from an anchored popup's lifted anchor.
+    func forwardTap() { viewModel?.executeAction(for: .tap) }
 }

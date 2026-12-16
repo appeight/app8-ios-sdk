@@ -53,7 +53,8 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
                     badgeTextColor: entity.content.badgeTextColor,
                     style: entity.content.tabBarStyle,
                     barStyle: entity.content.barStyle,
-                    selectionIndicatorColor: entity.content.selectionIndicatorColor
+                    selectionIndicatorColor: entity.content.selectionIndicatorColor,
+                    tabTransition: entity.content.tabTransition
                 ),
                 screenLoader: screenLoader,
                 appService: appService,
@@ -199,8 +200,19 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
         detents: [DSL.Model.Action.SheetDetent]?,
         grabber: Bool? = nil,
         transition: DSL.Model.ScreenTransition.Resolved? = nil,
-        animated: Bool = true
+        animated: Bool = true,
+        onFailure: (@MainActor () -> Void)? = nil
     ) async throws {
+        // An anchored popup opens only beside an anchor on screen.
+        var transition = transition
+        if let anchor = transition?.presentation?.anchor {
+            guard let frame = anchorFrame(of: anchor) else {
+                context.logger.warning("presentation.anchor: \(anchor.component.map { "component '\($0)'" } ?? anchor.tab.map { "tab '\($0)'" } ?? "nothing") is not on screen; the popup does not open")
+                onFailure?()
+                return
+            }
+            transition?.presentation?.anchorFrame = frame
+        }
         let screenComponent = try await screenLoader.loadScreen(id: screenId)
         let screenVC = await appService.renderScreen(screenComponent, screenId: screenId, params: params.isEmpty ? nil : params)
 
@@ -234,6 +246,20 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
             manager.onDismissCompleted = { [weak self] in
                 self?.presentedModal = nil
                 NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)
+            }
+            if let presentation = transition.presentation, presentation.lift, let anchor = presentation.anchor,
+               let frame = presentation.anchorFrame {
+                // A tap on the lifted anchor closes the popup and goes on to the anchor.
+                manager.onAnchorTap = { [weak self, weak modalVC] in
+                    modalVC?.dismiss(animated: true) {
+                        guard let self else { return }
+                        if let tab = anchor.tab {
+                            self.tabBarScreenController?.tapTabFromAnchor(tab)
+                        } else if let window = self.view.window {
+                            PopupAnchor.forwardTap(at: CGPoint(x: frame.midX, y: frame.midY), in: window)
+                        }
+                    }
+                }
             }
         } else {
             switch style {
@@ -282,6 +308,17 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
     }
 
     // MARK: - Routes (routes.md, What a route does)
+
+    /// An anchored popup's anchor in window coordinates, or nil when it is
+    /// not on screen (transitions.md, Anchored popup).
+    func anchorFrame(of anchor: DSL.Model.ScreenTransition.ModalAnchor) -> CGRect? {
+        if let tab = anchor.tab {
+            return tabBarScreenController?.anchorFrame(ofTab: tab)
+        }
+        guard let id = anchor.component, !id.isEmpty else { return nil }
+        let root: UIView = presentedModal?.view ?? view
+        return PopupAnchor.componentFrame(id, in: root)
+    }
 
     /// True when the tab bar shown has `tab` (or the route names none).
     func canShowTab(_ tab: String?) -> Bool {

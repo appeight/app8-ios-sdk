@@ -51,6 +51,13 @@ public struct NavigationRequest {
     /// pushed synchronously, without a transition.
     var preparedScreen: UIViewController?
 
+    /// `selectTab` with `reselect: true`: on the selected tab, pop to its root, else scroll to the top.
+    var reselect = false
+
+    /// A modal that cannot open (an anchored popup whose anchor is not on
+    /// screen) calls this instead: the action's `onFailure`.
+    var onFailure: (@MainActor () -> Void)?
+
     public init(type: NavigationRequestType) {
         self.type = type
         self.transition = nil

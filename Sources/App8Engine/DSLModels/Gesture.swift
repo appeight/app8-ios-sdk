@@ -33,13 +33,43 @@ extension DSL.Model {
             let locationX: String?
             let locationY: String?
 
-            /// True when at least one binding is declared (else there's no
-            /// reason to install a recognizer).
+            /// Actions run as the drag begins, moves and ends (since 0.7.27),
+            /// with `pan` in scope (gestures.md, "Pan actions").
+            let onBegan: [DSL.Model.Action]?
+            let onChanged: [DSL.Model.Action]?
+            let onEnded: [DSL.Model.Action]?
+
+            /// True when at least one binding or action list is declared (else
+            /// there's no reason to install a recognizer).
             var hasBindings: Bool {
                 translationX != nil || translationY != nil
                     || velocityX != nil || velocityY != nil
                     || locationX != nil || locationY != nil
+                    || onBegan != nil || onChanged != nil || onEnded != nil
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case translationX, translationY, velocityX, velocityY, locationX, locationY, onBegan, onChanged, onEnded
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                translationX = try c.decodeIfPresent(String.self, forKey: .translationX)
+                translationY = try c.decodeIfPresent(String.self, forKey: .translationY)
+                velocityX = try c.decodeIfPresent(String.self, forKey: .velocityX)
+                velocityY = try c.decodeIfPresent(String.self, forKey: .velocityY)
+                locationX = try c.decodeIfPresent(String.self, forKey: .locationX)
+                locationY = try c.decodeIfPresent(String.self, forKey: .locationY)
+                // A list that does not decode is left out, as other action lists.
+                onBegan = try? c.decodeIfPresent([DSL.Model.Action].self, forKey: .onBegan)
+                onChanged = try? c.decodeIfPresent([DSL.Model.Action].self, forKey: .onChanged)
+                onEnded = try? c.decodeIfPresent([DSL.Model.Action].self, forKey: .onEnded)
             }
         }
     }
+}
+
+extension DSL.Model.Gestures.Pan {
+    /// Which of a pan's action lists runs.
+    enum Phase { case began, changed, ended }
 }

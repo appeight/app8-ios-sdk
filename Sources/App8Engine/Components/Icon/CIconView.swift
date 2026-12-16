@@ -363,3 +363,8 @@ extension CIconView: StreamingUpdatable {
         return vm
     }
 }
+
+extension CIconView: AnchorTapForwarding {
+    /// A tap passed through from an anchored popup's lifted anchor.
+    func forwardTap() { viewModel?.executeAction(for: .tap) }
+}

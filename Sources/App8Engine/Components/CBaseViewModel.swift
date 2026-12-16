@@ -543,6 +543,26 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
     /// the gesture view's own coordinate space (translation/location in points,
     /// velocity in points/sec). This is a continuous *binding*, not an action
     /// trigger — it intentionally does not route through analytics.
+    /// `gestures.pan.onBegan` / `onChanged` / `onEnded` (gestures.md, "Pan
+    /// actions"): runs the list with `pan` in scope: `pan.x`, `pan.y` (the
+    /// touch in the view), `pan.translation.x/y`, `pan.velocity.x/y`.
+    func runPanActions(_ phase: DSL.Model.Gestures.Pan.Phase, translation: CGPoint, velocity: CGPoint, location: CGPoint) {
+        guard let pan = component.gestures?.pan else { return }
+        let list: [DSL.Model.Action]?
+        switch phase {
+        case .began: list = pan.onBegan
+        case .changed: list = pan.onChanged
+        case .ended: list = pan.onEnded
+        }
+        guard let list, !list.isEmpty else { return }
+        let value: [String: Any] = [
+            "x": Double(location.x), "y": Double(location.y),
+            "translation": ["x": Double(translation.x), "y": Double(translation.y)],
+            "velocity": ["x": Double(velocity.x), "y": Double(velocity.y)],
+        ]
+        executeActions(list, scope: ["pan": value], label: "pan")
+    }
+
     func applyPanGesture(translation: CGPoint, velocity: CGPoint, location: CGPoint) {
         guard let pan = component.gestures?.pan else { return }
         // Coalesce all bound quantities into one store transaction so dependent
@@ -1093,9 +1113,16 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                         request.preparedScreen = service.context.takePreparedPush(screenId: nextScreen, params: resolvedParams)
                     }
                     NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
-                } else if let actionTransition, actionTransition.kind != .system, actionTransition.mode == .modal {
+                } else if var actionTransition, actionTransition.kind != .system, actionTransition.mode == .modal {
+                    // An anchored popup's anchor may be an expression.
+                    if var presentation = actionTransition.presentation, var anchor = presentation.anchor {
+                        anchor.component = anchor.component.map { resolveKey($0, context: context) }
+                        anchor.tab = anchor.tab.map { resolveKey($0, context: context) }
+                        presentation.anchor = anchor
+                        actionTransition.presentation = presentation
+                    }
                     // Custom modal — engine-driven transition replaces the system modal.
-                    let request = NavigationRequest(
+                    var request = NavigationRequest(
                         type: .presentModal(
                             screenId: nextScreen,
                             params: resolvedParams,
@@ -1105,6 +1132,12 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                         ),
                         transition: actionTransition
                     )
+                    let onFailure = action.onFailure?.actions ?? []
+                    let failureContext = context ?? getVariableContext()
+                    request.onFailure = { [weak self] in
+                        guard let self else { return }
+                        for child in onFailure { self.executeAction(child, context: failureContext, store: store) }
+                    }
                     NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
                 } else if let presentation = action.presentation, presentation != .push {
                     // System modal (sheet / fullScreen / …). Native animation.
@@ -1164,9 +1197,14 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
 
         case .selectTab:
-            // `tabId` may be an expression (`{{item.id}}` in a tab bar template).
-            let tabId = action.tabId.map { $0.contains("{{") ? resolvePropertyToString($0) : $0 }
-            let request = NavigationRequest(type: .selectTab(index: action.tabIndex, id: tabId))
+            // `tabId` may be an expression (`{{item.id}}` in a tab bar template,
+            // `{{…pan.x…}}` in a pan's actions): resolved in the action's scope.
+            let tabId = action.tabId.map { raw -> String in
+                guard raw.contains("{{") else { return raw }
+                return (try? propertyResolver.resolveToString(raw, context: context ?? getVariableContext())) ?? raw
+            }
+            var request = NavigationRequest(type: .selectTab(index: action.tabIndex, id: tabId))
+            request.reselect = action.reselect == true
             NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
 
         case .focus:

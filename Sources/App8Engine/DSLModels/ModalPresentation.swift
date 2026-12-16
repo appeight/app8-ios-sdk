@@ -39,9 +39,23 @@ extension DSL.Model.ScreenTransition {
         var ignoresSafeArea: Bool?
         /// Re-center the container above the keyboard when it appears. Default `true`.
         var avoidsKeyboard: Bool?
+        /// An anchored popup (transitions.md, "Anchored popup", since 0.7.27):
+        /// the card sits beside a component or a tab instead of in the
+        /// available area; `align` does not apply.
+        var anchor: ModalAnchor?
+        /// Which side of the anchor the card sits on. Default `top`.
+        var edge: AnchorEdge?
+        /// Distance from the anchor to the card's pointer (or its edge). Default 8.
+        var spacing: Double?
+        /// A pointer at the anchor's middle, in the card's own fill and shadow.
+        var pointer: ModalPointer?
+        /// The anchor stays above the dimming and can be tapped: the tap
+        /// closes the popup and goes on to the anchor.
+        var lift: Bool?
 
         private enum CodingKeys: String, CodingKey {
             case width, height, align, margin, corner, shadow, ignoresSafeArea, avoidsKeyboard
+            case anchor, edge, spacing, pointer, lift
         }
 
         init(from decoder: any Decoder) throws {
@@ -54,6 +68,12 @@ extension DSL.Model.ScreenTransition {
             self.shadow = try c.decodeIfPresent(DSL.Model.Style.Shadow.self, forKey: .shadow)
             self.ignoresSafeArea = try c.decodeIfPresent(Bool.self, forKey: .ignoresSafeArea)
             self.avoidsKeyboard = try c.decodeIfPresent(Bool.self, forKey: .avoidsKeyboard)
+            // Lenient: a mistyped anchor field is left out.
+            self.anchor = (try? c.decodeIfPresent(ModalAnchor.self, forKey: .anchor)) ?? nil
+            self.edge = (try? c.decodeIfPresent(AnchorEdge.self, forKey: .edge)) ?? nil
+            self.spacing = (try? c.decodeIfPresent(Double.self, forKey: .spacing)) ?? nil
+            self.pointer = (try? c.decodeIfPresent(ModalPointer.self, forKey: .pointer)) ?? nil
+            self.lift = (try? c.decodeIfPresent(Bool.self, forKey: .lift)) ?? nil
         }
 
         init(
@@ -64,7 +84,12 @@ extension DSL.Model.ScreenTransition {
             corner: DSL.Model.Style.Corner? = nil,
             shadow: DSL.Model.Style.Shadow? = nil,
             ignoresSafeArea: Bool? = nil,
-            avoidsKeyboard: Bool? = nil
+            avoidsKeyboard: Bool? = nil,
+            anchor: ModalAnchor? = nil,
+            edge: AnchorEdge? = nil,
+            spacing: Double? = nil,
+            pointer: ModalPointer? = nil,
+            lift: Bool? = nil
         ) {
             self.width = width
             self.height = height
@@ -74,6 +99,11 @@ extension DSL.Model.ScreenTransition {
             self.shadow = shadow
             self.ignoresSafeArea = ignoresSafeArea
             self.avoidsKeyboard = avoidsKeyboard
+            self.anchor = anchor
+            self.edge = edge
+            self.spacing = spacing
+            self.pointer = pointer
+            self.lift = lift
         }
 
         /// Lenient corner decode — a *superset* of `Style.Corner` so a transition
@@ -112,7 +142,12 @@ extension DSL.Model.ScreenTransition {
                 corner: override.corner ?? corner,
                 shadow: override.shadow ?? shadow,
                 ignoresSafeArea: override.ignoresSafeArea ?? ignoresSafeArea,
-                avoidsKeyboard: override.avoidsKeyboard ?? avoidsKeyboard
+                avoidsKeyboard: override.avoidsKeyboard ?? avoidsKeyboard,
+                anchor: override.anchor ?? anchor,
+                edge: override.edge ?? edge,
+                spacing: override.spacing ?? spacing,
+                pointer: override.pointer ?? pointer,
+                lift: override.lift ?? lift
             )
         }
     }
@@ -174,6 +209,43 @@ extension DSL.Model.ScreenTransition {
                     debugDescription: "Invalid modal dimension"
                 ))
             }
+        }
+    }
+
+    /// `presentation.anchor`: what an anchored popup points at, a component on
+    /// the screen (by id) or a tab of the tab bar.
+    struct ModalAnchor: Decodable, Sendable, Equatable {
+        var component: String?
+        var tab: String?
+    }
+
+    /// Which side of its anchor an anchored popup sits on.
+    enum AnchorEdge: String, SafeEnumCodable, Sendable {
+        case top
+        case bottom
+        static var unknownCase: Self { .top }
+    }
+
+    /// `presentation.pointer`: a triangle from the card to the anchor, `radius`
+    /// rounding its tip. Defaults 16 × 8, radius 2.
+    struct ModalPointer: Decodable, Sendable, Equatable {
+        var width: Double = 16
+        var height: Double = 8
+        var radius: Double = 2
+
+        private enum CodingKeys: String, CodingKey { case width, height, radius }
+
+        init(width: Double = 16, height: Double = 8, radius: Double = 2) {
+            self.width = width
+            self.height = height
+            self.radius = radius
+        }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            width = max(0, (try? c.decodeIfPresent(Double.self, forKey: .width)) ?? nil ?? 16)
+            height = max(0, (try? c.decodeIfPresent(Double.self, forKey: .height)) ?? nil ?? 8)
+            radius = max(0, (try? c.decodeIfPresent(Double.self, forKey: .radius)) ?? nil ?? 2)
         }
     }
 
