@@ -268,4 +268,53 @@ final class Batch3Tests: XCTestCase {
         let field = try XCTUnwrap(all(root).compactMap { $0 as? UITextField }.first)
         XCTAssertEqual(field.defaultTextAttributes[.kern] as? CGFloat, 0)
     }
+
+    // MARK: - J. Vertical paging by item (collections.md, Vertical paging)
+
+    private func wheel(_ h: RenderHarness, page: Int) throws -> (UIView, UICollectionView) {
+        let hours = (0..<24).map { #"{ "id": "h\#($0)", "label": "\#($0)" }"# }.joined(separator: ", ")
+        let root = try h.render("""
+        { "type": "view", "id": "page", "content": {
+          "variables": { "hour": { "type": "number", "initialValue": \(page) }, "hours": { "type": "array", "initialValue": [\(hours)] } },
+          "layout": { "width": 390, "height": 844 }, "children": [
+          { "type": "view", "id": "wheelFrame", "content": { "layout": { "top": 200, "leading": 150, "width": 90, "height": 45 },
+            "style": { "edgeFade": { "top": { "length": 10, "safeArea": false }, "bottom": { "length": 10, "safeArea": false } } },
+            "children": [
+              { "type": "collection", "id": "wheel", "content": {
+                "layout": { "top": 0, "leading": 0, "width": 90, "height": 45 },
+                "properties": { "data": "{{hours}}", "layout": { "type": "vertical", "pagingStyle": "paging", "itemHeight": 20,
+                  "currentPageVariable": "hour", "contentInsets": { "top": 12.5, "bottom": 12.5 } } },
+                "template": { "type": "label", "id": "hourLabel", "content": { "properties": { "text": "{{item.label}}" } } } } }
+            ] } }
+        ] } }
+        """)
+        root.layoutIfNeeded()
+        h.drain(0.3)
+        root.layoutIfNeeded()
+        let cv = try XCTUnwrap(all(root).compactMap { $0 as? UICollectionView }.first)
+        return (root, cv)
+    }
+
+    func testVerticalPagerPagesByItemHeightAndStartsAtTheVariable() throws {
+        let h = RenderHarness()
+        let (_, cv) = try wheel(h, page: 7)
+        let row0 = try XCTUnwrap(cv.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)))
+        let row1 = try XCTUnwrap(cv.layoutAttributesForItem(at: IndexPath(item: 1, section: 0)))
+        XCTAssertEqual(row0.frame.height, 20, accuracy: 0.01, "rows keep their item height")
+        XCTAssertEqual(row1.frame.minY - row0.frame.minY, 20, accuracy: 0.01, "rows one under another")
+        XCTAssertEqual(cv.contentInset.top, 12.5, accuracy: 0.01)
+        XCTAssertEqual(cv.contentOffset.y, 7 * 20 - 12.5, accuracy: 0.5, "the initial page sits in the middle")
+        XCTAssertFalse(cv.isPagingEnabled, "a page is a row, not the frame")
+    }
+
+    func testVerticalPagerFollowsAWrittenPageByItem() throws {
+        let h = RenderHarness()
+        let (root, cv) = try wheel(h, page: 0)
+        XCTAssertEqual(cv.contentOffset.y, -12.5, accuracy: 0.5)
+        _ = root
+        let store = try XCTUnwrap(h.viewModel("page", as: CViewModel.self)?.variableStore)
+        try store.setValue(name: "hour", value: 12)
+        h.drain(0.6)
+        XCTAssertEqual(cv.contentOffset.y, 12 * 20 - 12.5, accuracy: 0.5)
+    }
 }
