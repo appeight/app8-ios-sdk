@@ -1,0 +1,112 @@
+import UIKit
+
+/// A native sheet's `"content"` detent (transitions.md, Sheet as tall as its
+/// content): the sheet is as tall as the presented screen's content, measured
+/// as a self-sizing list row (its constraints to the bottom decide; a scroll
+/// view counts with its content's height), up to the largest detent. It
+/// follows the content while open: each layout of the screen measures again
+/// and the sheet moves as it does between detents. The measure is the one a
+/// popup with `height: "content"` uses.
+@MainActor
+final class SheetContentDetent {
+
+    static let identifier = UISheetPresentationController.Detent.Identifier("app8.content")
+
+    /// The content's height, nil until measured.
+    private(set) var height: CGFloat?
+    private weak var modal: ModalViewController?
+    private var scheduled = false
+    private var scrollHeights: [(UIScrollView, NSLayoutConstraint, NSKeyValueObservation)] = []
+
+    init(modal: ModalViewController) {
+        self.modal = modal
+    }
+
+    /// The UIKit detent: the measured height, else the largest one.
+    func detent() -> UISheetPresentationController.Detent {
+        .custom(identifier: Self.identifier) { [weak self] context in
+            MainActor.assumeIsolated {
+                guard let height = self?.height else { return context.maximumDetentValue }
+                return min(height, context.maximumDetentValue)
+            }
+        }
+    }
+
+    /// Measures before the sheet is shown, so it opens at the content's height.
+    func measureNow(width: CGFloat) {
+        _ = measure(width: width)
+    }
+
+    /// The screen laid out again: measure on the next main-queue turn, once per turn.
+    func contentMayHaveChanged() {
+        guard !scheduled else { return }
+        scheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.scheduled = false
+            guard let modal = self.modal, let sheet = modal.sheetPresentationController,
+                  modal.view.window != nil else { return }
+            guard self.measure(width: modal.view.bounds.width) else { return }
+            if modal.transitionCoordinator == nil, !modal.isBeingPresented {
+                sheet.animateChanges { sheet.invalidateDetents() }
+            } else {
+                sheet.invalidateDetents()
+            }
+        }
+    }
+
+    /// True when the height changed.
+    @discardableResult
+    private func measure(width: CGFloat) -> Bool {
+        guard width > 0, let root = modal?.topScreenViewController?.view else { return false }
+        if abs(root.bounds.width - width) > 0.5 || root.bounds.height == 0 {
+            root.bounds.size = CGSize(width: width, height: max(root.bounds.height, 1))
+        }
+        root.layoutIfNeeded()
+        followScrollContentHeights(in: root)
+        let fitted = root.systemLayoutSizeFitting(
+            CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        ).height
+        // The sheet adds the bottom safe area below its detent height.
+        let bottomInset = root.window == nil ? 0 : root.safeAreaInsets.bottom
+        let scale = max(root.traitCollection.displayScale, 1)
+        let value = ((fitted - bottomInset) * scale - 0.01).rounded(.up) / scale
+        guard value > 0 else { return false }
+        if let old = height, abs(old - value) < 0.5 { return false }
+        height = value
+        return true
+    }
+
+    /// The outermost scroll views get a soft height that follows their content.
+    private func followScrollContentHeights(in root: UIView) {
+        var found: [UIScrollView] = []
+        func visit(_ view: UIView) {
+            for sub in view.subviews {
+                if let scroll = sub as? UIScrollView, !(sub is UITextView) { found.append(scroll) } else { visit(sub) }
+            }
+        }
+        visit(root)
+        for scroll in found where !scrollHeights.contains(where: { $0.0 === scroll }) {
+            let constraint = scroll.heightAnchor.constraint(equalToConstant: Self.contentLength(of: scroll))
+            constraint.priority = UILayoutPriority(500)
+            constraint.identifier = "app8.sheetContentHeight"
+            constraint.isActive = true
+            let observation = scroll.observe(\.contentSize, options: [.new]) { [weak self] scroll, _ in
+                MainActor.assumeIsolated {
+                    guard let self, let entry = self.scrollHeights.first(where: { $0.0 === scroll }) else { return }
+                    let length = Self.contentLength(of: scroll)
+                    guard abs(entry.1.constant - length) > 0.5 else { return }
+                    entry.1.constant = length
+                    self.contentMayHaveChanged()
+                }
+            }
+            scrollHeights.append((scroll, constraint, observation))
+        }
+    }
+
+    private static func contentLength(of scroll: UIScrollView) -> CGFloat {
+        scroll.contentSize.height + scroll.contentInset.top + scroll.contentInset.bottom
+    }
+}

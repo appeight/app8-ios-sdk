@@ -680,6 +680,8 @@ final class ScreenViewController: BaseViewController {
         (tabBarController as? TabBarScreenViewController)?.tabScreenDidLayout(self)
         // A popup sized by its content follows it (transitions.md, "Height from the content").
         (navigationController?.parent as? ModalViewController)?.transitionManager?.presentationController?.contentMayHaveChanged()
+        // A native sheet with a "content" detent follows it too.
+        (navigationController?.parent as? ModalViewController)?.contentDetent?.contentMayHaveChanged()
     }
 
     /// The large title collapses as the screen's main scroll view scrolls.

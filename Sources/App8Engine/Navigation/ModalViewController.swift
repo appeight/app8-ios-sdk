@@ -19,6 +19,9 @@ final class ModalViewController: UIViewController {
     /// Called once the modal finished dismissing, however it was dismissed.
     var onDidDismiss: (() -> Void)?
 
+    /// A native sheet with a `"content"` detent: measures the top screen.
+    var contentDetent: SheetContentDetent?
+
     /// Owns delegate duties for the modal's own navigation stack (intra-modal
     /// custom push/pop transitions + context notifications).
     private let navTransitionCoordinator = App8NavTransitionCoordinator()

@@ -343,6 +343,7 @@ extension DSL.Model {
             case large              // system full height
             case fixed(Double)      // absolute height in points
             case fraction(Double)   // 0…1 of the largest detent height
+            case content            // as tall as the screen's content, following it (0.7.27)
 
             public init(from decoder: any Decoder) throws {
                 let c = try decoder.singleValueContainer()
@@ -355,6 +356,7 @@ extension DSL.Model {
                 switch s.lowercased() {
                 case "medium": self = .medium
                 case "large":  self = .large
+                case "content": self = .content
                 default:
                     if s.hasSuffix("%"), let pct = Double(s.dropLast()) {
                         self = .fraction(pct / 100)

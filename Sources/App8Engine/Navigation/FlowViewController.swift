@@ -289,7 +289,13 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
                 modalVC.modalPresentationStyle = .pageSheet
                 if let sheet = modalVC.sheetPresentationController {
                     let list = (detents?.isEmpty == false) ? detents! : [.large]
-                    sheet.detents = list.map(Self.uiDetent(for:))
+                    if list.contains(.content) {
+                        let sizer = SheetContentDetent(modal: modalVC)
+                        modalVC.contentDetent = sizer
+                        modalVC.loadViewIfNeeded()
+                        sizer.measureNow(width: (view.window ?? view).bounds.width)
+                    }
+                    sheet.detents = list.map { $0 == .content ? modalVC.contentDetent!.detent() : Self.uiDetent(for: $0) }
                     sheet.prefersGrabberVisible = grabber ?? true
                     // Scrolling past the top of the content grows the sheet to the
                     // next detent instead of bouncing (matches the system default,
@@ -554,6 +560,8 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
             let height = raw.isFinite ? max(0, min(raw, 100_000)) : 0
             let id = UISheetPresentationController.Detent.Identifier("app8.fixed.\(Int(height.rounded()))")
             return .custom(identifier: id) { _ in CGFloat(height) }
+        case .content:
+            return .large()   // built by SheetContentDetent; here only for completeness
         case .fraction(let fraction):
             let clamped = max(0.1, min(1, fraction))
             let id = UISheetPresentationController.Detent.Identifier("app8.fraction.\(Int((clamped * 1000).rounded()))")
