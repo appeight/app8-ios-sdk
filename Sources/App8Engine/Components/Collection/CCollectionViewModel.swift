@@ -9,6 +9,16 @@ final class CCollectionViewModel: CBaseViewModel<CollectionContent> {
     struct Section {
         let key: String
         let items: [ItemWrapper]
+        /// The section definition this group was made from, when that definition has `groupBy`.
+        var definition: String?
+
+        /// Unique in the collection: groups of two definitions may share a key.
+        var id: String { definition.map { "\($0)/\(key)" } ?? key }
+
+        /// This section's entry in a map by section key: its own, else its definition's.
+        func entry<Value>(in map: [String: Value]?) -> Value? {
+            map?[key] ?? definition.flatMap { map?[$0] }
+        }
     }
 
     struct ItemWrapper {
@@ -84,6 +94,12 @@ final class CCollectionViewModel: CBaseViewModel<CollectionContent> {
     // MARK: - Data Source Observation
 
     private func observeDataSource() {
+        defer { observeQuery() }
+        if component.properties.query != nil, component.properties.sectionDefinitions == nil {
+            refreshData()
+            return
+        }
+
         if let sectionDefs = component.properties.sectionDefinitions {
             observeStaticSections(sectionDefs)
             return
@@ -106,11 +122,55 @@ final class CCollectionViewModel: CBaseViewModel<CollectionContent> {
         }
     }
 
+    // MARK: - Query (operations.md)
+
+    private var querySubscription: AnyCancellable?
+    private var finishSubscription: AnyCancellable?
+
+    var isFedByQuery: Bool { queryName != nil }
+
+    private var queryName: String? {
+        component.properties.query.map { $0.contains("{{") ? "\(resolveProperty($0))" : $0 }
+    }
+
+    private var queryState: [String: Any]? {
+        queryName.flatMap { variableStore.getValue(name: $0) as? [String: Any] }
+    }
+
+    private func observeQuery() {
+        guard let raw = component.properties.query else { return }
+        let reads = ExpressionDependencies.names(in: [raw]) ?? []
+        // With `sectionDefinitions` the sections bring the items, and the query only loads.
+        guard component.properties.sectionDefinitions == nil else { return }
+        showQueryStatus()
+        querySubscription = variableStore.anyVariableChanged
+            .sink { [weak self] name in
+                guard let self, name.isEmpty || name == self.queryName || reads.contains(name) else { return }
+                self.refreshData()
+                self.showQueryStatus()
+            }
+    }
+
+    /// The view shows whichever of list, loading, empty and error was sent last, so the one to show goes last.
+    private func showQueryStatus() {
+        guard let state = queryState else { return }
+        let loading = state["status"] as? String == "loading"
+        let failed = state["status"] as? String == "failed" && component.errorState != nil
+        if !loading { isLoadingSubject.send(false) }
+        if !failed { errorSubject.send(nil) }
+        let empty = currentSections.allSatisfy { $0.items.isEmpty }
+        isEmptySubject.send(empty && !loading && !failed && state["status"] as? String != "idle")
+        if loading { isLoadingSubject.send(true) }
+        if failed { errorSubject.send(QueryFailure()) }
+    }
+
+    private struct QueryFailure: Error {}
+
     /// Observe multiple independent section data sources
     private func observeStaticSections(_ defs: [DSL.Model.Component.Collection.SectionDefinition]) {
         let buildSections: () -> [Section] = { [weak self] in
             guard let self = self else { return [] }
-            return defs.compactMap { def in
+            return defs.flatMap { def -> [Section] in
                 let resolved = self.resolveProperty(def.data)
                 let rawItems: [AnyCodableValue]
                 if let array = resolved as? [Any] {
@@ -131,7 +191,9 @@ final class CCollectionViewModel: CBaseViewModel<CollectionContent> {
                         sectionTemplate: def.templateName
                     )
                 }
-                return Section(key: def.key, items: wrapped)
+                let key = def.key.contains("{{") ? "\(self.resolveProperty(def.key))" : def.key
+                guard let groupBy = def.groupBy else { return [Section(key: key, items: wrapped)] }
+                return self.groupItems(wrapped, by: groupBy).map { Section(key: $0.key, items: $0.items, definition: key) }
             }
         }
 
@@ -142,7 +204,7 @@ final class CCollectionViewModel: CBaseViewModel<CollectionContent> {
         // variable, so the section never rebuilt: un-hearting a wishlist card
         // left it on screen.) nil (an unparsable expression) reacts to all.
         // A bare `data: "listings"` (no braces) still names its variable.
-        let relevantVars: Set<String>? = ExpressionDependencies.names(in: defs.map(\.data)).map { names in
+        let relevantVars: Set<String>? = ExpressionDependencies.names(in: defs.map(\.data) + defs.map(\.key).filter { $0.contains("{{") } + defs.compactMap(\.groupBy).filter { $0.contains("{{") }).map { names in
             names.union(defs.filter { !$0.data.contains("{{") }.compactMap { extractRootVariableName(from: $0.data) })
         }
 
@@ -206,9 +268,14 @@ final class CCollectionViewModel: CBaseViewModel<CollectionContent> {
 
     /// Refresh data from the data source expression
     private func refreshData() {
-        guard let dataExpression = component.properties.data else { return }
-
-        let resolved = resolveProperty(dataExpression)
+        let resolved: Any
+        if component.properties.query != nil, component.properties.sectionDefinitions == nil {
+            resolved = queryState?["data"] ?? NSNull()
+        } else if let dataExpression = component.properties.data {
+            resolved = resolveProperty(dataExpression)
+        } else {
+            return
+        }
 
         if let array = resolved as? [Any] {
             let items = array.map { AnyCodableValue(value: $0) }
@@ -484,13 +551,23 @@ final class CCollectionViewModel: CBaseViewModel<CollectionContent> {
 
     // MARK: - Actions
 
-    func handleRefresh() {
+    /// `done` runs when the list has its answer: at once without a query.
+    func handleRefresh(done: @escaping () -> Void) {
+        if let name = queryName, let query = service.queries.find(name, from: variableStore) {
+            finishSubscription = query.didFinishLoading.first().sink { done() }
+            query.reload()
+        } else {
+            done()
+        }
         dispatchTrigger(.onRefresh) { [self] in executeAction($0) }
     }
 
     func handleLoadMore() {
         guard let pagination = component.properties.pagination,
-              pagination.enabled == true else { return }
+              pagination.isOn else { return }
+        if let name = queryName {
+            guard service.queries.find(name, from: variableStore)?.loadMore() == true else { return }
+        }
         dispatchTrigger(.onLoadMore) { [self] in executeAction($0) }
     }
 
@@ -516,19 +593,36 @@ final class CCollectionViewModel: CBaseViewModel<CollectionContent> {
 
     private var itemViewModels: [String: ComponentViewModelAbstract] = [:]
 
-    /// Create cache key from section and item indices
-    private func cacheKey(section: Int, item: Int) -> String {
-        "\(section)-\(item)"
-    }
-
-    /// Get cached ViewModel for item at indexPath (if exists)
-    func getCachedViewModel(section: Int, item: Int) -> ComponentViewModelAbstract? {
-        return itemViewModels[cacheKey(section: section, item: item)]
+    /// Cached view model of an item, by the key the view gives it: its position, or its identity
+    /// in a collection with animated changes.
+    func getCachedViewModel(_ key: String) -> ComponentViewModelAbstract? {
+        return itemViewModels[key]
     }
 
     /// Cache a newly created ViewModel
-    func cacheViewModel(_ viewModel: ComponentViewModelAbstract, section: Int, item: Int) {
-        itemViewModels[cacheKey(section: section, item: item)] = viewModel
+    func cacheViewModel(_ viewModel: ComponentViewModelAbstract, key: String) {
+        itemViewModels[key] = viewModel
+    }
+
+    /// Forgets the view models of items that left.
+    func keepCachedViewModels(_ keys: Set<String>) {
+        itemViewModels = itemViewModels.filter { keys.contains($0.key) }
+    }
+
+    /// Where the shown content sits among its siblings (`changes.position`).
+    var changesPosition: Double? {
+        guard let raw = component.properties.changes?.position else { return nil }
+        let value = resolveProperty(raw)
+        return (value as? NSNumber)?.doubleValue ?? Double("\(value)")
+    }
+
+    /// Identities of a section's items (`changes.itemId`).
+    func identities(of section: Section) -> [String] {
+        let key = component.properties.changes?.itemId ?? "id"
+        return CollectionChanges.identities(section.items.map { item in
+            guard let value = valueAtKeyPath(item.data.value, keyPath: key), !(value is NSNull) else { return nil }
+            return "\(value)"
+        })
     }
 
     /// Update item variable in an existing ViewModel's store

@@ -5,8 +5,19 @@ extension DSL.Model.Style {
     struct Shadow: Decodable, StylePointerResolvable {
         typealias Entity = ConcreteEntity<Self>
 
-        @SafeArrayDecodable
         var layers: [Layer]
+
+        private enum CodingKeys: String, CodingKey { case layers }
+
+        /// The list of shadows itself (styles.md), or wrapped in `layers`.
+        init(from decoder: any Decoder) throws {
+            if let list = try? decoder.singleValueContainer().decode([FailableDecodable<Layer>].self) {
+                layers = list.resolve()
+            } else {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                layers = try c.decode([FailableDecodable<Layer>].self, forKey: .layers).resolve()
+            }
+        }
 
         mutating func resolveStylePointers(resolver: (String) -> (any DSL.Model.Style.Entity)?) {
             for i in 0..<layers.count {
@@ -57,6 +68,12 @@ extension DSL.Model.Style {
                     CGSize(width: x, height: y)
                 }
                 static var mappedKeyPath: KeyPath<Self, MappedValue> { \.cgSize }
+                private enum CodingKeys: String, CodingKey { case x, y }
+                init(from decoder: any Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    x = try c.decodeIfPresent(CGFloat.self, forKey: .x) ?? 0
+                    y = try c.decodeIfPresent(CGFloat.self, forKey: .y) ?? 0
+                }
                 init(_ mappedValue: CGSize) {
                     x = mappedValue.width
                     y = mappedValue.height
@@ -70,7 +87,7 @@ extension DSL.Model.Style {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 color = try c.decode(Color.Themed.self, forKey: .color)
                 radius = try c.decode(CGFloat.self, forKey: .radius)
-                offset = try c.decode(Offset.self, forKey: .offset)
+                offset = try c.decodeIfPresent(Offset.self, forKey: .offset) ?? .init(.zero)
                 opacity = try c.decodeIfPresent(CGFloat.self, forKey: .opacity) ?? 1
                 isHollow = try c.decodeIfPresent(Bool.self, forKey: .isHollow) ?? false
             }

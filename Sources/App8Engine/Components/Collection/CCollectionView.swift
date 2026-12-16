@@ -34,6 +34,9 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     }()
 
     private var emptyStateView: UIView?
+    /// Item identities per section, with `changes`; empty without.
+    private var identities: [[String]] = []
+    private var changesPosition: Double?
     private var loadingStateView: UIView?
     private var errorStateView: UIView?
 
@@ -453,13 +456,13 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             section.boundarySupplementaryItems = [header]
         }
 
-        return UICollectionViewCompositionalLayout(section: section)
+        return SlidingCompositionalLayout(section: section)
     }
 
     /// Builds a list-configuration-based vertical layout that supports leading/trailing swipe actions.
     /// Uses UICollectionLayoutListConfiguration which provides the native iOS swipe action animations.
     private func createSwipeableListLayout(config: DSL.Model.Component.Collection.Layout?) -> UICollectionViewCompositionalLayout {
-        return UICollectionViewCompositionalLayout { [weak self] _, environment in
+        return SlidingCompositionalLayout { [weak self] _, environment in
             var listConfig = UICollectionLayoutListConfiguration(appearance: .plain)
             // Transparent background + no separators so cells render identically to the
             // custom vertical layout. The DSL handles separators/styling via the cell itself.
@@ -631,7 +634,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         let sticky = viewModel?.component.properties.stickyHeaders == true
         let layoutConfig = UICollectionViewCompositionalLayoutConfiguration()
         if full { layoutConfig.contentInsetsReference = .none }
-        return UICollectionViewCompositionalLayout(sectionProvider: { _, environment in
+        return SlidingCompositionalLayout(sectionProvider: { _, environment in
             let height = fixed ?? max(1, environment.container.contentSize.height - top - bottom)
             let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(height))
             let item = NSCollectionLayoutItem(layoutSize: size)
@@ -711,7 +714,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             let behavior = section.orthogonalScrollingBehavior
             let handler = section.visibleItemsInvalidationHandler
             let topInset = config.contentInsets?.top ?? 0
-            return UICollectionViewCompositionalLayout { _, environment in
+            return SlidingCompositionalLayout { _, environment in
                 let available = environment.container.contentSize.height - topInset - insets.bottom
                 let height = max(1, available)
                 let size = NSCollectionLayoutSize(widthDimension: widthDimension, heightDimension: .absolute(height))
@@ -726,7 +729,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             }
         }
 
-        guard nativePaging else { return UICollectionViewCompositionalLayout(section: section) }
+        guard nativePaging else { return SlidingCompositionalLayout(section: section) }
         let layoutConfig = UICollectionViewCompositionalLayoutConfiguration()
         layoutConfig.scrollDirection = .horizontal
         // Pages fill the collection's bounds, not its safe area.
@@ -736,7 +739,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         // out when its height changes — e.g. a gallery in a stretchy header.
         let spacing = section.interGroupSpacing
         let sectionInsets = section.contentInsets
-        return UICollectionViewCompositionalLayout(sectionProvider: { _, environment in
+        return SlidingCompositionalLayout(sectionProvider: { _, environment in
             let containerHeight = environment.container.contentSize.height
             let height = containerHeight > 0 ? max(1, containerHeight - sectionInsets.bottom) : itemHeight
             let size = NSCollectionLayoutSize(widthDimension: widthDimension, heightDimension: .absolute(height))
@@ -888,8 +891,12 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         scheduleRemeasure(collectionView.indexPathsForVisibleItems)
     }
 
+    /// Rows in the list when `loadMoreIfShort` last looked.
+    private var rowsAtShortCheck: Int?
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        loadMoreIfShort()
         applyOrthogonalScrollIndicators()
         if isSelfSizing {
             observeContentSizeIfNeeded()
@@ -980,8 +987,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             if let cell = scroller.subviews.lazy.compactMap({ $0 as? UICollectionViewCell }).first,
                let section = collectionView.indexPath(for: cell)?.section,
                let viewModel, section < viewModel.currentSections.count {
-                let key = viewModel.currentSections[section].key
-                if let sectionLayout = props?.sectionLayouts?[key] ?? props?.defaultSectionLayout,
+                if let sectionLayout = viewModel.currentSections[section].entry(in: props?.sectionLayouts) ?? props?.defaultSectionLayout,
                    sectionLayout.type == .horizontal {
                     shows = sectionLayout.showsScrollIndicator ?? false
                 }
@@ -1045,7 +1051,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         let columns = config.columns ?? 2
         if columns > 1, config.aspectRatio == nil, config.itemHeight == nil {
             // Self-sizing grid rows: rebuilt from the measured heights on every pass.
-            return UICollectionViewCompositionalLayout { [weak self] sectionIndex, _ in
+            return SlidingCompositionalLayout { [weak self] sectionIndex, _ in
                 let section = self?.selfSizingGridSection(config: config, sectionIndex: sectionIndex)
                     ?? NSCollectionLayoutSection(group: .vertical(
                         layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .estimated(44)),
@@ -1107,7 +1113,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         if viewModel?.component.defaultSectionHeader != nil || viewModel?.component.sectionHeaders != nil {
             let spacing = section.interGroupSpacing
             let insets = section.contentInsets
-            return UICollectionViewCompositionalLayout { [weak self] sectionIndex, _ in
+            return SlidingCompositionalLayout { [weak self] sectionIndex, _ in
                 let headed = NSCollectionLayoutSection(group: group)
                 headed.interGroupSpacing = spacing
                 headed.contentInsets = insets
@@ -1115,13 +1121,28 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
                 return headed
             }
         }
-        return UICollectionViewCompositionalLayout(section: section)
+        return SlidingCompositionalLayout(section: section)
+    }
+
+    /// The layout of a section in a mixed collection: `sectionLayouts[key]`, else `defaultSectionLayout`.
+    func sectionLayout(at index: Int) -> DSL.Model.Component.Collection.Layout? {
+        guard let viewModel else { return nil }
+        let properties = viewModel.component.properties
+        return viewModel.currentSections[safe: index]?.entry(in: properties.sectionLayouts) ?? properties.defaultSectionLayout
+    }
+
+    /// Whether the section's cells take the width of their content: the collection's own horizontal
+    /// layout, or a horizontal section with `itemWidth: "auto"`.
+    private func cellsSelfSizeWidth(inSection section: Int) -> Bool {
+        if cellsSelfSizeWidth { return true }
+        guard let layout = sectionLayout(at: section) else { return false }
+        return layout.type == .horizontal && layout.itemWidthAuto
     }
 
     private func createMixedSectionsLayout(
         outerConfig: DSL.Model.Component.Collection.Layout?
     ) -> UICollectionViewCompositionalLayout {
-        return UICollectionViewCompositionalLayout { [weak self] sectionIndex, environment in
+        let layout = SlidingCompositionalLayout { [weak self] sectionIndex, environment in
             guard let self = self else {
                 return self?.buildVerticalSection(config: nil) ?? NSCollectionLayoutSection(
                     group: .vertical(
@@ -1131,17 +1152,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
                 )
             }
 
-            let props = self.viewModel?.component.properties
-
-            // Resolve effective layout: sectionLayouts[key] → sectionLayout → nil
-            var effectiveLayout: DSL.Model.Component.Collection.Layout?
-            if let viewModel = self.viewModel,
-               sectionIndex < viewModel.currentSections.count {
-                let sectionKey = viewModel.currentSections[sectionIndex].key
-                effectiveLayout = props?.sectionLayouts?[sectionKey] ?? props?.defaultSectionLayout
-            } else {
-                effectiveLayout = props?.defaultSectionLayout
-            }
+            let effectiveLayout = self.sectionLayout(at: sectionIndex)
 
             let section: NSCollectionLayoutSection
             var gridOuterSpacing: CGFloat = 0
@@ -1169,9 +1180,34 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             // Apply inter-section spacing from outer layout's itemSpacing
             self.applySectionInsets(to: section, config: effectiveLayout, outerConfig: outerConfig, sectionIndex: sectionIndex)
             self.addSectionHeader(to: section, sectionIndex: sectionIndex, gridOuterSpacing: gridOuterSpacing)
+            if let background = effectiveLayout?.background {
+                self.addSectionBackground(background, to: section)
+            }
 
             return section
         }
+        layout.register(SectionBackgroundView.self, forDecorationViewOfKind: SectionBackgroundView.kind)
+        return layout
+    }
+
+    /// A card behind the section's items. `contentInsets` stay outside it, `padding` is inside.
+    /// The layout moves its top edge below the section header, whose height is only known there.
+    private func addSectionBackground(_ background: DSL.Model.Component.Collection.SectionBackground, to section: NSCollectionLayoutSection) {
+        let outer = section.contentInsets
+        let padding = background.padding?.nsDirectionalEdgeInsets ?? .zero
+        let decoration = NSCollectionLayoutDecorationItem.background(elementKind: SectionBackgroundView.kind)
+        decoration.contentInsets = outer
+        section.decorationItems = [decoration]
+        // The header keeps to the card's edges, not to the items'.
+        if let header = section.boundarySupplementaryItems.first {
+            section.supplementariesFollowContentInsets = false
+            header.contentInsets.leading += outer.leading
+            header.contentInsets.trailing += outer.trailing
+        }
+        section.contentInsets = NSDirectionalEdgeInsets(
+            top: outer.top + padding.top, leading: outer.leading + padding.leading,
+            bottom: outer.bottom + padding.bottom, trailing: outer.trailing + padding.trailing
+        )
     }
 
     // MARK: - Section Builders
@@ -1183,6 +1219,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         // Determine item size: template dimensions take priority, then config values, then defaults
         var itemWidth: CGFloat?
         var itemHeight: CGFloat?
+        let hugs = config.itemWidthAuto
 
         // Priority 1: Get template dimensions (if available)
         if let viewModel = viewModel,
@@ -1205,14 +1242,17 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         itemHeight = itemHeight ?? config.itemHeight
 
         // Priority 3: Use defaults
-        let resolvedWidth = itemWidth ?? 120
+        let width: NSCollectionLayoutDimension
+        if hugs {
+            width = .estimated(config.estimatedItemWidth ?? 80)
+        } else if itemWidth == nil, config.itemWidthFill {
+            width = .fractionalWidth(1.0)
+        } else {
+            width = .absolute(itemWidth ?? 120)
+        }
         let resolvedHeight = itemHeight ?? 160
 
-        let itemSize = NSCollectionLayoutSize(
-            widthDimension: .absolute(resolvedWidth),
-            heightDimension: .absolute(resolvedHeight)
-        )
-        let item = NSCollectionLayoutItem(layoutSize: itemSize)
+        let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: width, heightDimension: .absolute(resolvedHeight)))
 
         let rows = config.rows ?? 1
         let lineSpacing = config.lineSpacing ?? config.itemSpacing ?? 0
@@ -1221,18 +1261,15 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         if rows > 1 {
             // Multi-row: vertical group of N items, scrolled horizontally
             let groupHeight = resolvedHeight * CGFloat(rows) + lineSpacing * CGFloat(rows - 1)
-            let columnSize = NSCollectionLayoutSize(
-                widthDimension: .absolute(resolvedWidth),
-                heightDimension: .absolute(groupHeight)
+            group = NSCollectionLayoutGroup.vertical(
+                layoutSize: .init(widthDimension: width, heightDimension: .absolute(groupHeight)),
+                repeatingSubitem: item, count: rows
             )
-            group = NSCollectionLayoutGroup.vertical(layoutSize: columnSize, repeatingSubitem: item, count: rows)
             group.interItemSpacing = .fixed(lineSpacing)
         } else {
-            let groupSize = NSCollectionLayoutSize(
-                widthDimension: .absolute(resolvedWidth),
-                heightDimension: .absolute(resolvedHeight)
+            group = NSCollectionLayoutGroup.horizontal(
+                layoutSize: .init(widthDimension: width, heightDimension: .absolute(resolvedHeight)), subitems: [item]
             )
-            group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, subitems: [item])
         }
 
         let section = NSCollectionLayoutSection(group: group)
@@ -1387,10 +1424,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         // Global default header applies to all sections
         let hasGlobalHeader = viewModel?.component.defaultSectionHeader != nil
         // Per-section header only applies if this section's key has a matching template
-        let sectionKey = (sectionIndex >= 0 && sectionIndex < (viewModel?.currentSections.count ?? 0))
-            ? viewModel?.currentSections[sectionIndex].key
-            : nil
-        let hasPerSectionHeader = sectionKey.flatMap { viewModel?.component.sectionHeaders?[$0] } != nil
+        let hasPerSectionHeader = viewModel?.currentSections[safe: sectionIndex]?.entry(in: viewModel?.component.sectionHeaders) != nil
         guard hasGlobalHeader || hasPerSectionHeader else { return }
 
         let headerSize = NSCollectionLayoutSize(
@@ -1440,6 +1474,10 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     // MARK: - Bindings
 
     private func bindSections() {
+        // UIKit's batch updates take 0.3 s; the layer's clock is the only way to change that.
+        if let duration = viewModel?.component.properties.changes?.duration, duration > 0 {
+            collectionView.layer.speed = Float(0.3 / duration)
+        }
         viewModel?.sections
             .receiveOnMain()
             .sink { [weak self] newSections in
@@ -1453,6 +1491,10 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
                 // emissions. Only drop entries no item can use anymore.
                 if self.gridNaturalHeights.count > 4 * max(64, newSections.reduce(0) { $0 + $1.items.count }) {
                     self.gridNaturalHeights.removeAll()
+                }
+                if self.viewModel?.component.properties.changes != nil {
+                    self.animateChanges(to: newSections)
+                    return
                 }
                 guard !self.sectionsStructurallyEqual(self.sections, newSections) else {
                     // Same shape, new item data (e.g. a cart line's quantity):
@@ -1516,6 +1558,8 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
                     self.collectionView.layoutIfNeeded()
                     self.collectionView.clampOffsetToContent()
                 }
+
+                self.loadMoreIfShort()
 
                 // A page requested before the items arrived (gallery opened at page N).
                 if self.pendingPageIndex != nil {
@@ -1581,7 +1625,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     static func itemScrollKeys(_ sections: [CCollectionViewModel.Section]) -> [String] {
         sections.enumerated().flatMap { sIdx, section in
             section.items.enumerated().map { iIdx, item in
-                itemScrollKey(item, sectionKey: section.key, indexPath: IndexPath(item: iIdx, section: sIdx))
+                itemScrollKey(item, sectionKey: section.id, indexPath: IndexPath(item: iIdx, section: sIdx))
             }
         }
     }
@@ -1630,7 +1674,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         guard old.count == new.count else { return nil }
         var deletions: [IndexPath] = []
         for (sIdx, (oldSection, newSection)) in zip(old, new).enumerated() {
-            guard oldSection.key == newSection.key else { return nil }
+            guard oldSection.id == newSection.id else { return nil }
             // Only handle shrinking sections
             guard oldSection.items.count >= newSection.items.count else { return nil }
 
@@ -1660,13 +1704,87 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         return deletions
     }
 
+    // MARK: - Animated changes
+
+    /// Position in the list, or identity where changes animate.
+    private func cacheKey(at indexPath: IndexPath) -> String {
+        if let identity = identities[safe: indexPath.section]?[safe: indexPath.item] {
+            return "\(sections[indexPath.section].id)/\(identity)"
+        }
+        return "\(indexPath.section)-\(indexPath.item)"
+    }
+
+    /// `changes` (collections.md, "Animated Changes"): items keep their cell by identity, so rows
+    /// enter, leave and move; replaced sections slide sideways when `position` changed.
+    private func animateChanges(to newSections: [CCollectionViewModel.Section]) {
+        guard let viewModel else { return }
+        let newIdentities = newSections.map(viewModel.identities(of:))
+        let oldSections = sections, oldIdentities = identities
+        let position = viewModel.changesPosition, oldPosition = changesPosition
+        changesPosition = position
+
+        func apply() {
+            sections = newSections
+            identities = newIdentities
+        }
+        func settle() {
+            viewModel.keepCachedViewModels(Set(sections.indices.flatMap { section in
+                sections[section].items.indices.map { cacheKey(at: IndexPath(item: $0, section: section)) }
+            }))
+        }
+        let changes = CollectionChanges(
+            from: zip(oldSections, oldIdentities).map { ($0.id, $1) },
+            to: zip(newSections, newIdentities).map { ($0.id, $1) }
+        )
+        let hadItems = oldSections.contains { !$0.items.isEmpty }
+        guard let changes, hadItems, collectionView.window != nil, !UIAccessibility.isReduceMotionEnabled || changes.isEmpty else {
+            apply()
+            collectionView.reloadData()
+            settle()
+            loadMoreIfShort()
+            if isSelfSizing {
+                DispatchQueue.main.async { [weak self] in
+                    self?.collectionView.layoutIfNeeded()
+                    self?.syncSelfSizingHeight()
+                }
+            }
+            return
+        }
+        if !changes.isEmpty {
+            let layout = collectionView.collectionViewLayout as? SlidingCompositionalLayout
+            if changes.replacesSections, let position, let oldPosition, position != oldPosition {
+                layout?.slideDirection = position > oldPosition ? 1 : -1
+            }
+            collectionView.performBatchUpdates({
+                apply()
+                collectionView.deleteSections(changes.removedSections)
+                collectionView.insertSections(changes.addedSections)
+                collectionView.deleteItems(at: changes.removed)
+                collectionView.insertItems(at: changes.added)
+                for move in changes.moved { collectionView.moveItem(at: move.from, to: move.to) }
+            }, completion: { _ in settle() })
+            // The update took its start and end positions above; later ones do not slide.
+            layout?.slideDirection = 0
+        } else {
+            apply()
+        }
+        refreshVisibleItemData()
+        loadMoreIfShort()
+        if isSelfSizing {
+            DispatchQueue.main.async { [weak self] in
+                self?.collectionView.layoutIfNeeded()
+                self?.syncSelfSizingHeight()
+            }
+        }
+    }
+
     /// Re-binds `item` in every visible cell to its current data. Off-screen
     /// cached cells pick theirs up on reuse (`cellForItemAt`).
     private func refreshVisibleItemData() {
         guard let viewModel else { return }
         for indexPath in collectionView.indexPathsForVisibleItems {
             guard let item = sections[safe: indexPath.section]?.items[safe: indexPath.item],
-                  let cellVM = viewModel.getCachedViewModel(section: indexPath.section, item: indexPath.item) else { continue }
+                  let cellVM = viewModel.getCachedViewModel(cacheKey(at: indexPath)) else { continue }
             viewModel.updateItemVariable(in: cellVM, with: item)
         }
     }
@@ -1679,7 +1797,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     ) -> Bool {
         guard old.count == new.count else { return false }
         for (oldSection, newSection) in zip(old, new) {
-            if oldSection.key != newSection.key { return false }
+            if oldSection.id != newSection.id { return false }
             if oldSection.items.count != newSection.items.count { return false }
         }
         return true
@@ -1774,8 +1892,8 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     // MARK: - Actions
 
     @objc private func handleRefresh() {
-        viewModel?.handleRefresh()
-        refreshControl.endRefreshing()
+        guard let viewModel else { return refreshControl.endRefreshing() }
+        viewModel.handleRefresh { [weak self] in self?.refreshControl.endRefreshing() }
     }
 }
 
@@ -1825,7 +1943,7 @@ extension CCollectionView: UICollectionViewDataSource {
             viewModel.service.context.logger.error("CCollectionView: dequeued cell for template '\(template.id)' is not a CCollectionCell — returning empty placeholder")
             return collectionView.dequeueReusableCell(withReuseIdentifier: CCollectionCell.reuseId, for: indexPath)
         }
-        cell.selfSizesWidth = cellsSelfSizeWidth
+        cell.selfSizesWidth = cellsSelfSizeWidth(inSection: indexPath.section)
         cell.flowSizing = isFlow
             ? CCollectionCell.FlowSizing(
                 lineWidth: { [weak self] in self?.flowLineWidth() },
@@ -1836,10 +1954,12 @@ extension CCollectionView: UICollectionViewDataSource {
             ? { [weak self] indexPath, natural, width in self?.gridRowHeight(at: indexPath, natural: natural, width: width) ?? natural }
             : nil
 
-        let parentPath = viewModel.componentPath + ".cell[\(item.index)]"
+        let cacheKey = cacheKey(at: indexPath)
+        // By identity where items move: an entering and a leaving cell never share a path.
+        let parentPath = viewModel.componentPath + (identities.isEmpty ? ".cell[\(item.index)]" : ".cell[\(cacheKey)]")
 
         // Check for cached ViewModel
-        if let cachedVM = viewModel.getCachedViewModel(section: indexPath.section, item: indexPath.item) {
+        if let cachedVM = viewModel.getCachedViewModel(cacheKey) {
             viewModel.updateItemVariable(in: cachedVM, with: item)
             cell.configure(
                 reusingViewModel: cachedVM,
@@ -1855,7 +1975,7 @@ extension CCollectionView: UICollectionViewDataSource {
                 service: viewModel.service,
                 parentPath: parentPath,
                 onViewModelCreated: { vm in
-                    viewModel.cacheViewModel(vm, section: indexPath.section, item: indexPath.item)
+                    viewModel.cacheViewModel(vm, key: cacheKey)
                 }
             )
         }
@@ -1870,7 +1990,7 @@ extension CCollectionView: UICollectionViewDataSource {
 
         restoreNestedScrollState(
             in: cell,
-            itemKey: Self.itemScrollKey(item, sectionKey: sections[indexPath.section].key, indexPath: indexPath)
+            itemKey: Self.itemScrollKey(item, sectionKey: sections[indexPath.section].id, indexPath: indexPath)
         )
 
         // Text and isHidden bind on a later main-queue hop, after UIKit has
@@ -1903,8 +2023,7 @@ extension CCollectionView: UICollectionViewDataSource {
             config = props.layout
         case .vertical, .none:
             // createMixedSectionsLayout: sectionLayouts[key] → defaultSectionLayout.
-            let key = sections[safe: section]?.key
-            config = key.flatMap { props.sectionLayouts?[$0] } ?? props.defaultSectionLayout
+            config = sections[safe: section]?.entry(in: props.sectionLayouts) ?? props.defaultSectionLayout
         case .horizontal, .flow:
             config = nil
         }
@@ -1988,7 +2107,7 @@ extension CCollectionView: UICollectionViewDataSource {
             guard let section = sections[safe: indexPath.section],
                   let item = section.items[safe: indexPath.item] else { return nil }
             let template = viewModel?.resolveTemplate(for: item)?.id ?? ""
-            base = section.key + "|" + template + "|" + Self.contentFingerprint(item.data)
+            base = section.id + "|" + template + "|" + Self.contentFingerprint(item.data)
             gridHeightKeys[indexPath] = base
         }
         return base + "|" + String(Int((width * 2).rounded()))
@@ -2053,7 +2172,7 @@ extension CCollectionView: UICollectionViewDataSource {
 
         let section = sections[indexPath.section]
         let sectionKey = section.key
-        let headerTemplate = viewModel.component.sectionHeaders?[sectionKey]
+        let headerTemplate = section.entry(in: viewModel.component.sectionHeaders)
                           ?? viewModel.component.defaultSectionHeader
 
         guard let headerTemplate else { return empty() }
@@ -2205,10 +2324,31 @@ extension CCollectionView: UICollectionViewDelegate {
             try? viewModel?.variableStore.setValue(name: outputVar, value: offset)
         }
 
-        guard let pagination = viewModel?.component.properties.pagination,
-              pagination.enabled == true else { return }
+        loadMoreIfNearEnd()
+    }
 
-        let threshold = CGFloat(pagination.threshold ?? 5) * 44 // rough estimate
+    /// A query's page that does not fill the list leaves nothing to scroll, so the next one is
+    /// asked for when the rows are in. Once for each number of rows: a failed page is not asked for again and again.
+    private func loadMoreIfShort() {
+        guard viewModel?.isFedByQuery == true, viewModel?.component.properties.layout?.type != .horizontal else { return }
+        let count = (0..<collectionView.numberOfSections).reduce(0) { $0 + collectionView.numberOfItems(inSection: $1) }
+        guard count != rowsAtShortCheck else { return }
+        rowsAtShortCheck = count
+        guard count > 0 else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window != nil, self.bounds.height > 0 else { self?.rowsAtShortCheck = nil; return }
+            self.collectionView.layoutIfNeeded()
+            self.loadMoreIfNearEnd()
+        }
+    }
+
+    private func loadMoreIfNearEnd() {
+        let scrollView: UIScrollView = collectionView
+        guard let pagination = viewModel?.component.properties.pagination,
+              pagination.isOn else { return }
+
+        let threshold = pagination.screens.map { CGFloat($0) * scrollView.bounds.height }
+            ?? CGFloat(pagination.threshold ?? 5) * 44 // rough estimate
         let contentHeight = scrollView.contentSize.height
         let scrollPosition = scrollView.contentOffset.y + scrollView.bounds.height
 

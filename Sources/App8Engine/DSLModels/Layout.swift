@@ -68,6 +68,14 @@ extension DSL.Model {
                     return
                 }
 
+                // Shorthand: "80%" → fraction of the superview (layout.md, "Relative Dimensions").
+                if let container = try? decoder.singleValueContainer(),
+                   let stringValue = try? container.decode(String.self).trimmingCharacters(in: .whitespaces),
+                   stringValue.hasSuffix("%"), let percent = Float(stringValue.dropLast()) {
+                    self = .fraction(percent / 100)
+                    return
+                }
+
                 let container = try decoder.container(keyedBy: CodingKeys.self)
                 let type = try container.decode(DimensionType.self, forKey: .type)
 

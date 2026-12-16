@@ -7,6 +7,7 @@ class CView: App8BaseView<DSL.Model.Component.View.C>, CViewProtocol, StreamingU
     var layoutModeId: String? { viewModel?.componentPath.split(separator: ".").last.map(String.init) }
     var layoutModeContext: App8LayoutMode? { viewModel?.service.context.layoutMode }
     weak var materialView: MaterialView?
+    private var edgeFadeView: EdgeFadeView?
     let contentView = UIView()
 
     /// Rendered children by component id → (view, type name), used for diffing.
@@ -353,8 +354,26 @@ class CView: App8BaseView<DSL.Model.Component.View.C>, CViewProtocol, StreamingU
 
     private var lastLaidOutSize: CGSize = .zero
 
+    private func setEdgeFade(_ fade: DSL.Model.Style.View.EdgeFade?) {
+        if let fade {
+            let view = edgeFadeView ?? EdgeFadeView()
+            view.fade = fade
+            edgeFadeView = view
+            mask = view
+        } else if edgeFadeView != nil {
+            mask = nil
+            edgeFadeView = nil
+        }
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        edgeFadeView?.update(in: self)
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        edgeFadeView?.update(in: self)
         // When the view resizes, re-resolve dimension expressions that may
         // reference the component's own geometry (`view.width` / `view.height`).
         // `updateDynamicDimensions` is cached, so a stable size is a no-op.
@@ -444,6 +463,7 @@ class CView: App8BaseView<DSL.Model.Component.View.C>, CViewProtocol, StreamingU
     ) {
         super.applyStyle(style, animated: animated, duration: duration, options: options, useSpring: useSpring)
         applyBaseStyle(style, animated: animated, duration: duration, options: options, useSpring: useSpring)
+        setEdgeFade(style?.edgeFade)
         // applyBaseStyle reset self.alpha/transform to defaults; the caches still hold
         // the old expression values, so reset them first or the "no change" guard skips.
         if alphaExpression != nil {

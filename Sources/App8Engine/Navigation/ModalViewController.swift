@@ -63,7 +63,9 @@ final class ModalViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         // Opaque background prevents the previous view showing through during fullScreen transitions.
-        view.backgroundColor = .black
+        // An app background takes its place: a full-screen modal covers the root's copy.
+        view.backgroundColor = context.appBackground == nil ? .black : .clear
+        AppBackgroundView.install(in: view, context: context)
         setupNavigationController()
         subscribeToNavigationRequests()
     }

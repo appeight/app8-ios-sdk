@@ -205,7 +205,7 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        if context.layoutMode.isEnabled {
+        if context.layoutMode.isEnabled || context.appBackground != nil {
             view.backgroundColor = .clear
         }
         delegate = self
@@ -276,10 +276,10 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
             navController.delegate = self
             navController.interactivePopGestureRecognizer?.isEnabled = true
             navController.interactivePopGestureRecognizer?.delegate = self
-            if context.layoutMode.isEnabled {
+            if context.layoutMode.isEnabled || context.appBackground != nil {
                 navController.view.backgroundColor = .clear
             }
-            navController.setViewControllers([TabPlaceholderViewController()], animated: false)
+            navController.setViewControllers([TabPlaceholderViewController(clear: context.appBackground != nil)], animated: false)
 
             navController.tabBarItem = UITabBarItem(
                 title: tab.label,
@@ -322,7 +322,8 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
         navController.setViewControllers([screenVC], animated: false)
         // Behind the tab's screens (a zoom shrinks the top one): the root
         // screen's background, not the system white.
-        if !context.layoutMode.isEnabled, let color = screenVC.view.backgroundColor { navController.view.backgroundColor = color }
+        // With an app background the tab stays clear: it shows behind every screen.
+        if !context.layoutMode.isEnabled, context.appBackground == nil, let color = screenVC.view.backgroundColor { navController.view.backgroundColor = color }
         if edgeStripe != nil { applyEdgeInsets(in: navController) }
     }
 
@@ -1039,9 +1040,19 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
 
 /// Root of a tab whose screen is not built yet.
 private final class TabPlaceholderViewController: UIViewController {
+    /// Clear over the app's background, when the app has one.
+    private let clear: Bool
+
+    init(clear: Bool) {
+        self.clear = clear
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
+        view.backgroundColor = clear ? .clear : .systemBackground
     }
 }
 

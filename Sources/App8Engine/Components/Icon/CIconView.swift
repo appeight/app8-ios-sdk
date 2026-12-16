@@ -220,11 +220,12 @@ class CIconView: App8BaseView<DSL.Model.Component.Icon.C>, CViewProtocol {
         case .symbol(let symbol):
             let resolvedName = viewModel.resolvePropertyToString(symbol.name)
             let symbolFontSize = viewModel.currentStyle?.symbolFontSize ?? 17
-            let iconKey = "\(resolvedName)@\(symbolFontSize)"
+            let weight = (viewModel.currentStyle?.symbolWeight).map { UIFont.symbolWeight(nearest: $0.uiFontWeight.rawValue) } ?? .unspecified
+            let iconKey = "\(resolvedName)@\(symbolFontSize)/\(weight.rawValue)"
             guard lastLoadedIconKey != iconKey else { return }
             lastLoadedIconKey = iconKey
 
-            let config = UIImage.SymbolConfiguration(pointSize: symbolFontSize)
+            let config = UIImage.SymbolConfiguration(pointSize: symbolFontSize, weight: weight)
             let image = UIImage(systemName: resolvedName, withConfiguration: config)
 
             if let renderingMode = viewModel.currentStyle?.renderingMode {

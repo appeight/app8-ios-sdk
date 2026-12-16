@@ -15,6 +15,8 @@ protocol ComponentViewModelAbstract: AnyObject {
 
     /// Universal interaction overrides declared on this component's content.
     var interactionProps: DSL.Model.Interaction? { get }
+    /// `layout` of this component.
+    var layoutProps: DSL.Model.Layout? { get }
     /// Universal accessibility metadata declared on this component's content.
     var accessibilityProps: DSL.Model.Accessibility? { get }
     /// `properties.isHidden` (any component type), from the current state
@@ -50,6 +52,7 @@ protocol ComponentViewModelAbstract: AnyObject {
 extension ComponentViewModelAbstract {
     var variablesChanged: AnyPublisher<String, Never> { variableStore.anyVariableChanged }
     var interactionProps: DSL.Model.Interaction? { nil }
+    var layoutProps: DSL.Model.Layout? { nil }
     var accessibilityProps: DSL.Model.Accessibility? { nil }
     var hiddenFlag: String? { nil }
     var hiddenAnimation: DSL.Model.Animation.Inline? { nil }
@@ -75,6 +78,8 @@ protocol ComponentService: AnyObject, ComponentRenderer, A8.DataSourceHolder {
 
     /// Records that `name` in `store` is fed by datasource `source`.
     @MainActor func registerDatasourceBinding(source: String, name: String, type: VariableType, store: VariableStoreProtocol)
+    @MainActor var operations: OperationRunner { get }
+    @MainActor var queries: QueryRegistry { get }
     /// Refetches `source` and updates every variable bound to it; false on failure.
     @MainActor func reloadDatasource(_ source: String, screenId: String) async -> Bool
 }
@@ -270,6 +275,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
 
     /// Universal interaction overrides from this component's content (nil unless declared).
     var interactionProps: DSL.Model.Interaction? { component.interaction }
+    var layoutProps: DSL.Model.Layout? { component.layout }
     /// Universal accessibility metadata from this component's content (nil unless declared).
     var accessibilityProps: DSL.Model.Accessibility? { component.accessibility }
     /// `properties.isHidden` (nil unless declared).
@@ -367,7 +373,9 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                 if definition.persist == true {
                     service.context.logger.warning("variable.persist.scope: 'persist' on '\(name)' in '\(componentPath)' is ignored — only app variables persist")
                 }
-                if definition.hasExternalSource,
+                if definition.query != nil {
+                    effectiveDefinitions[name] = definition.withResolvedValue(QueryValue.idle)
+                } else if definition.hasExternalSource,
                    let resolvedValue = parent.getValue(name: "__datasource_\(name)") {
                     effectiveDefinitions[name] = definition.withResolvedValue(resolvedValue)
                     datasourceSources[name] = definition
@@ -389,6 +397,11 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                 try variableStore.defineVariables(effectiveDefinitions)
             } catch {
                 service.context.logger.error("Failed to define variables for '\(componentPath)': \(error)")
+            }
+            // After every variable exists: the params may read them.
+            for (name, definition) in variables {
+                guard let query = definition.query else { continue }
+                service.queries.start(name: name, definition: query, store: variableStore)
             }
             // `reloadDatasource` refreshes these later.
             for (name, definition) in datasourceSources {
@@ -962,7 +975,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         }
         switch action.type {
         case .updateVariable, .incrementVariable, .updateMultipleVariables, .resetVariables, .toggleArrayValue,
-             .appendToArray, .incrementArrayItem, .insertArrayItem, .upsertArrayItem, .removeArrayItem:
+             .appendToArray, .incrementArrayItem, .insertArrayItem, .upsertArrayItem, .removeArrayItem, .patchArrayItem:
             break   // handled above
 
         case .forEach:
@@ -992,6 +1005,16 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
 
         case .request:
             runRequest(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
+        case .runOperation:
+            runOperation(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
+        case .reloadQuery, .loadMore:
+            guard let name = action.variableName, let query = service.queries.find(name, from: store ?? variableStore) else {
+                service.context.logger.warning("\(action.type.rawValue): '\(action.variableName ?? "")' is not a query variable. componentPath='\(componentPath)'")
+                return
+            }
+            if action.type == .reloadQuery { query.reload() } else { query.loadMore() }
 
         case .reloadDatasource:
             guard let source = action.source, !source.isEmpty else {
@@ -1362,6 +1385,35 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             }
             let scoped = context.overlaying("response", value: value)
             for child in response.isSuccess ? onSuccess : onError {
+                self.executeAction(child, context: scoped, store: store)
+            }
+        }
+    }
+}
+
+// MARK: - Operations
+
+extension CBaseViewModel {
+    /// `runOperation` (operations.md): like `request`, with the call described in `app.operations`.
+    private func runOperation(_ action: DSL.Model.Action, context: VariableContext, store: VariableStoreProtocol?) {
+        guard let name = action.operation else {
+            service.context.logger.warning("runOperation without 'operation' — ignored. componentPath='\(componentPath)'")
+            return
+        }
+        let params = (action.params ?? [:]).mapValues { resolveActionValue($0.value, context: context) }
+        let resultVariable = action.resultVariable.flatMap { $0.isEmpty ? nil : $0 }
+        let appStore = service.appVariableStore, runner = service.operations, logger = service.context.logger
+        Task { @MainActor [weak self] in
+            let answer = await runner.run(name, params: params)
+            let ok = answer.response.isSuccess
+            if ok, let resultVariable {
+                // As for `request`: a gone screen still writes app state.
+                let target: VariableStoreProtocol? = self.map { store ?? $0.variableStore } ?? (appStore.hasVariable(name: resultVariable) ? appStore : nil)
+                do { try target?.setValue(name: resultVariable, value: answer.result) } catch { logger.error("runOperation: could not write '\(resultVariable)': \(error)") }
+            }
+            guard let self else { return }
+            let scoped = context.overlaying("response", value: answer.response.dictionary).overlaying("result", value: answer.result)
+            for child in (ok ? action.onSuccess : action.onError)?.actions ?? [] {
                 self.executeAction(child, context: scoped, store: store)
             }
         }

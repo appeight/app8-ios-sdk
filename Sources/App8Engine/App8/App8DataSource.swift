@@ -137,6 +137,28 @@ extension A8 {
         /// Strong reference for async operation safety.
         private let ds: App8DataSource
 
+        /// Works out numbers that follow the screen's size (`ScreenNumbers`) in every document handed on. Set once, before the first load.
+        var prepareDocument: (@MainActor (Data) -> Data)?
+
+        private func prepared(_ data: Data) async -> Data {
+            await MainActor.run { prepareDocument?(data) ?? data }
+        }
+
+        private func prepared(_ documents: [Data]) async -> [Data] {
+            await MainActor.run { documents.map { prepareDocument?($0) ?? $0 } }
+        }
+
+        private func prepared(_ stream: AsyncStream<Data>?) -> AsyncStream<Data>? {
+            guard let stream else { return nil }
+            return AsyncStream { continuation in
+                let task = Task {
+                    for await data in stream { continuation.yield(await prepared(data)) }
+                    continuation.finish()
+                }
+                continuation.onTermination = { _ in task.cancel() }
+            }
+        }
+
         init(publicDataSource: App8DataSource) {
             ds = publicDataSource
         }
@@ -146,19 +168,19 @@ extension A8 {
         }
 
         func getStyles() async throws -> [Data] {
-            try await ds.getStyles()
+            await prepared(try await ds.getStyles())
         }
 
         func getComponents() async throws -> [Data] {
-            try await ds.getComponents()
+            await prepared(try await ds.getComponents())
         }
 
         func getScreen(screenId: String) async throws -> Data {
-            try await ds.getScreen(screenId: screenId)
+            await prepared(try await ds.getScreen(screenId: screenId))
         }
 
         func getComponent(componentId: String) async throws -> Data {
-            try await ds.getComponent(componentId: componentId)
+            await prepared(try await ds.getComponent(componentId: componentId))
         }
 
         func getAsset(assetId: String?, assetName: String?) async throws -> Data? {
@@ -178,7 +200,7 @@ extension A8 {
         }
 
         func streamScreen(screenId: String) -> AsyncStream<Data>? {
-            ds.streamScreen(screenId: screenId)
+            prepared(ds.streamScreen(screenId: screenId))
         }
 
         func streamDatasource(screenId: String, datasourceId: String, componentPath: String?) -> AsyncStream<Data>? {
@@ -186,7 +208,7 @@ extension A8 {
         }
 
         func streamStyles() -> AsyncStream<Data>? {
-            ds.streamStyles()
+            prepared(ds.streamStyles())
         }
 
         func getTranslations() async throws -> Data {

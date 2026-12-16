@@ -42,19 +42,21 @@ final class PropertyTransitionAnimator: NSObject, UIViewControllerAnimatedTransi
     private var reduceMotion: Bool { UIAccessibility.isReduceMotionEnabled }
 
     /// True for the gesture-scrubbable side of an interactive transition (the
-    /// dismiss / pop). Such transitions settle with a single, monotonic ease
-    /// rather than a spring so the release reads as one motion.
-    private var isInteractive: Bool {
-        direction == .reverse && (resolved.interactive?.enabled == true)
+    /// dismiss / pop) when a finger started it. Such transitions settle with a
+    /// single, monotonic ease rather than a spring so the release reads as one
+    /// motion. A pop or dismiss started by a button or a backdrop tap is not
+    /// interactive and keeps the authored animation.
+    private func isFingerDriven(_ context: UIViewControllerContextTransitioning) -> Bool {
+        direction == .reverse && (resolved.interactive?.enabled == true) && context.isInteractive
     }
 
-    /// Timing for the property animation. Interactive transitions use a cubic
-    /// **ease-in-out** so the settle is a single, overshoot-free release; paired
-    /// with `scrubsLinearly` the finger-tracking phase stays perfectly linear
-    /// (the view follows the finger 1:1). Non-interactive transitions keep the
-    /// authored animation (which may be a spring).
-    private func timingParameters() -> UITimingCurveProvider {
-        isInteractive
+    /// Timing for the property animation. A finger-started transition uses a
+    /// cubic **ease-in-out** so the settle is a single, overshoot-free release;
+    /// paired with `scrubsLinearly` the finger-tracking phase stays perfectly
+    /// linear (the view follows the finger 1:1). Every other transition keeps
+    /// the authored animation (which may be a spring).
+    private func timingParameters(_ context: UIViewControllerContextTransitioning) -> UITimingCurveProvider {
+        isFingerDriven(context)
             ? UICubicTimingParameters(animationCurve: .easeInOut)
             : resolved.animation.timingParameters()
     }
@@ -139,7 +141,7 @@ final class PropertyTransitionAnimator: NSObject, UIViewControllerAnimatedTransi
 
         let animator = UIViewPropertyAnimator(
             duration: transitionDuration(using: transitionContext),
-            timingParameters: timingParameters()
+            timingParameters: timingParameters(transitionContext)
         )
         // While a percent-driven gesture scrubs a *paused* animator, track the
         // finger 1:1 regardless of the release curve.

@@ -106,7 +106,7 @@ extension DSL.Model.Style.Shadow {
             CATransaction.setDisableActions(true)
 
             let radius = cornerStyle?.resolvedRadius(in: bounds.size) ?? 0
-            let path = roundedRectCGPath(in: bounds, radius: radius)
+            let path = (cornerStyle ?? .none).path(in: bounds, radius: radius)
 
             if ownStyle.layers.count == 1 {
                 shadowPath = path
@@ -121,11 +121,6 @@ extension DSL.Model.Style.Shadow {
             CATransaction.commit()
 
             applyContentScales()
-        }
-
-        private func roundedRectCGPath(in rect: CGRect, radius: CGFloat) -> CGPath {
-            let r = min(radius, min(rect.width, rect.height) * 0.5)
-            return CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil)
         }
     }
 }

@@ -20,6 +20,7 @@ enum CommonComponentProps {
 
     static func bind(view: UIView, viewModel: ComponentViewModelAbstract) {
         bindHidden(view: view, viewModel: viewModel)
+        bindSize(view: view, viewModel: viewModel)
 
         let interaction = viewModel.interactionProps
         let accessibility = viewModel.accessibilityProps
@@ -99,6 +100,48 @@ enum CommonComponentProps {
     /// once (never animated), so the cell is measured with what it shows.
     static func refreshHiddenForReuse(_ view: UIView) {
         (objc_getAssociatedObject(view, &hiddenRefreshKey) as? HiddenRefresher)?.refresh(false)
+        (objc_getAssociatedObject(view, &sizeKey) as? SizeBinding)?.update()
+    }
+
+    private static var sizeKey: UInt8 = 0
+
+    /// `layout.width` / `layout.height` given as expressions, on any component.
+    /// `view` components resolve their own (`CView`, which also reads its geometry).
+    private static func bindSize(view: UIView, viewModel: ComponentViewModelAbstract) {
+        guard !(view is CView), let layout = viewModel.layoutProps else { return }
+        var width: String?, height: String?
+        if case .expression(let value) = layout.width { width = value }
+        if case .expression(let value) = layout.height { height = value }
+        guard width != nil || height != nil else { return }
+        let binding = SizeBinding(view: view, viewModel: viewModel, width: width, height: height)
+        binding.update()
+        objc_setAssociatedObject(view, &sizeKey, binding, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    }
+
+    @MainActor
+    private final class SizeBinding {
+        private weak var view: UIView?
+        private weak var viewModel: ComponentViewModelAbstract?
+        private let axes: [(expression: String, constraint: NSLayoutConstraint)]
+        private var cancellable: AnyCancellable?
+
+        init(view: UIView, viewModel: ComponentViewModelAbstract, width: String?, height: String?) {
+            self.view = view
+            self.viewModel = viewModel
+            axes = [(width, view.widthAnchor), (height, view.heightAnchor)].compactMap { expression, anchor in
+                expression.map { ($0, anchor.constraint(equalToConstant: 0)) }
+            }
+            cancellable = viewModel.variablesChanged.map { _ in () }.receiveOnMain().sink { [weak self] _ in self?.update() }
+        }
+
+        func update() {
+            guard let viewModel else { return }
+            for (expression, constraint) in axes {
+                guard let size = viewModel.resolvePropertyToFloat(expression), size >= 0 else { continue }
+                if constraint.constant != size { constraint.constant = size }
+                if !constraint.isActive { constraint.isActive = true }
+            }
+        }
     }
 
     private static func apply(

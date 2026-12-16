@@ -110,6 +110,12 @@ extension DSL.Model {
         /// status, or status 0 for a network failure / timeout / host rejection).
         var onError: ActionList?
 
+        // Operations
+        /// runOperation: name in `app.operations`.
+        var operation: String?
+        /// patchArrayItem: fields to write.
+        var set: [String: AnyCodableValue]?
+
         // Datasources
         /// reloadDatasource: the datasource path (`datasources/items`).
         var source: String?
@@ -260,6 +266,10 @@ extension DSL.Model {
 
             // HTTP + datasources
             case request                  // HTTP request; `onSuccess` / `onError` see `response`
+            case runOperation             // Run an operation of `app.operations`; callbacks see `result` and `response`
+            case reloadQuery              // Load a query variable's first page again
+            case loadMore                 // Load a query variable's next page
+            case patchArrayItem           // Write the `set` fields of the items matched by `matchBy`
             case reloadDatasource         // Refetch `source` and update every variable bound to it
 
             // Notification permission: system prompt once, then onGranted / onDenied
@@ -273,7 +283,7 @@ extension DSL.Model {
             var isVariableAction: Bool {
                 switch self {
                 case .updateVariable, .incrementVariable, .toggleArrayValue, .appendToArray,
-                     .incrementArrayItem, .insertArrayItem, .upsertArrayItem, .removeArrayItem,
+                     .incrementArrayItem, .insertArrayItem, .upsertArrayItem, .removeArrayItem, .patchArrayItem,
                      .updateMultipleVariables, .resetVariables:
                     return true
                 default:

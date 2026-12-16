@@ -46,6 +46,9 @@ public final class VariableActionHandler {
         case .removeArrayItem:
             try handleRemoveArrayItem(action: action, store: store, context: context)
 
+        case .patchArrayItem:
+            try handlePatchArrayItem(action: action, store: store, context: context)
+
         case .updateMultipleVariables:
             try handleUpdateMultipleVariables(action: action, store: store, context: context)
 
@@ -150,7 +153,7 @@ public final class VariableActionHandler {
 
         logger?.debug("toggleArrayValue: variableName=\(variableName), value=\(value.value)")
 
-        let currentValue = store.getValue(name: variableName)
+        let currentValue = arrayValue(variableName, store: store)
         logger?.debug("toggleArrayValue: currentValue=\(String(describing: currentValue)), type=\(type(of: currentValue as Any))")
 
         guard let currentArray = currentValue as? [Any] else {
@@ -187,7 +190,7 @@ public final class VariableActionHandler {
         }
 
         logger?.debug("toggleArrayValue: newArray=\(newArray)")
-        try store.setValue(name: variableName, value: newArray)
+        try writeArray(newArray, to: variableName, store: store)
     }
 
     private func handleAppendToArray(action: DSL.Model.Action, store: VariableStoreProtocol, context: VariableContext) throws {
@@ -202,7 +205,7 @@ public final class VariableActionHandler {
 
         // Treat nil / undefined as empty array
         let currentArray: [Any]
-        if let existing = store.getValue(name: variableName) as? [Any] {
+        if let existing = arrayValue(variableName, store: store) as? [Any] {
             currentArray = existing
         } else if store.getValue(name: variableName) == nil {
             currentArray = []
@@ -222,7 +225,7 @@ public final class VariableActionHandler {
         var newArray = currentArray
         newArray.append(resolvedValue)
         logger?.debug("appendToArray: appended to '\(variableName)', new count=\(newArray.count)")
-        try store.setValue(name: variableName, value: newArray)
+        try writeArray(newArray, to: variableName, store: store)
     }
 
     /// Adds `by` (default 1) to `field` (default "quantity") of the object whose
@@ -249,7 +252,7 @@ public final class VariableActionHandler {
         if let object { rawKey = object[matchKey] } else { rawKey = resolved }
         guard let key = rawKey, !(key is NSNull) else { return }
 
-        var array = store.getValue(name: variableName) as? [Any] ?? []
+        var array = arrayValue(variableName, store: store) as? [Any] ?? []
         if let index = array.firstIndex(where: { ($0 as? [String: Any])?[matchKey].map { isEqual($0, key) } ?? false }),
            var item = array[index] as? [String: Any] {
             let current = (item[field] as? NSNumber)?.doubleValue ?? 0
@@ -267,7 +270,7 @@ public final class VariableActionHandler {
         } else {
             return
         }
-        try store.setValue(name: variableName, value: array)
+        try writeArray(array, to: variableName, store: store)
     }
 
     /// Inserts `value` at `index` (default 0 = prepend). The index clamps to
@@ -292,7 +295,7 @@ public final class VariableActionHandler {
         }
         position = max(0, min(position, array.count))
         array.insert(resolved, at: position)
-        try store.setValue(name: variableName, value: array)
+        try writeArray(array, to: variableName, store: store)
     }
 
     /// Replaces the first element whose `matchBy` key equals `value[matchBy]`
@@ -321,7 +324,7 @@ public final class VariableActionHandler {
                 array.append(object)
             }
         }
-        try store.setValue(name: variableName, value: array)
+        try writeArray(array, to: variableName, store: store)
     }
 
     /// `{ matchBy, value }`: removes every element whose `matchBy` key equals
@@ -351,15 +354,47 @@ public final class VariableActionHandler {
         } else {
             throw VariableError.undefinedVariable("removeArrayItem on '\(variableName)' needs 'value' or 'index'")
         }
-        try store.setValue(name: variableName, value: array)
+        try writeArray(array, to: variableName, store: store)
     }
 
     /// The array in `name`; nil / undefined value reads as empty.
     private func currentArray(_ name: String, store: VariableStoreProtocol) throws -> [Any] {
-        let current = store.getValue(name: name)
+        let current = arrayValue(name, store: store)
         if let array = current as? [Any] { return array }
         if current == nil || current is NSNull { return [] }
         throw VariableError.typeMismatch(variable: name, expected: .array, actual: String(describing: type(of: current as Any)))
+    }
+
+    /// A variable's value; for a query variable its `data` (operations.md, "Changing items").
+    private func arrayValue(_ name: String, store: VariableStoreProtocol) -> Any? {
+        let value = store.getValue(name: name)
+        return QueryValue.isQuery(value) ? (value as? [String: Any])?["data"] : value
+    }
+
+    private func writeArray(_ array: [Any], to name: String, store: VariableStoreProtocol) throws {
+        if var query = store.getValue(name: name) as? [String: Any], QueryValue.isQuery(query) {
+            query["data"] = array
+            try store.setValue(name: name, value: query)
+        } else {
+            try store.setValue(name: name, value: array)
+        }
+    }
+
+    /// `{ matchBy, value, set }`: writes the `set` fields of every matching object, keeping its others.
+    private func handlePatchArrayItem(action: DSL.Model.Action, store: VariableStoreProtocol, context: VariableContext) throws {
+        guard let variableName = action.targetVariable, let matchKey = action.matchBy, let raw = action.value else {
+            throw VariableError.undefinedVariable("patchArrayItem needs 'variableName', 'matchBy' and 'value'")
+        }
+        let resolved = try resolveValue(raw.value, context: context)
+        guard let key = (resolved as? [String: Any]).map({ $0[matchKey] }) ?? resolved, !(key is NSNull) else { return }
+        let fields = try (action.set ?? [:]).mapValues { try resolveValue($0.value, context: context) }
+        var changed = false
+        let array = try currentArray(variableName, store: store).map { element -> Any in
+            guard let object = element as? [String: Any], let own = object[matchKey], isEqual(own, key) else { return element }
+            changed = true
+            return object.merging(fields) { $1 }
+        }
+        if changed { try writeArray(array, to: variableName, store: store) }
     }
 
     private func numberValue(_ value: Any) -> Double? {

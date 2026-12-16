@@ -7,13 +7,17 @@ extension DSL.Model.Style {
 
         let radius: Radius
         let curve: Curve
+        /// The rounded corners; the others stay square. Nil: all four.
+        var corners: Set<Position>?
+
+        enum Position: String, Decodable { case topLeft, topRight, bottomLeft, bottomRight }
 
         init(radius: Radius, curve: Curve) {
             self.radius = radius
             self.curve = curve
         }
 
-        private enum CodingKeys: String, CodingKey { case radius, curve }
+        private enum CodingKeys: String, CodingKey { case radius, curve, corners }
 
         init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -21,6 +25,37 @@ extension DSL.Model.Style {
             // `curve` is optional — defaults to circular (the capsule shorthand
             // and simple radii rarely need to specify it).
             curve = try c.decodeIfPresent(Curve.self, forKey: .curve) ?? .circular
+            let named = try c.decodeIfPresent([FailableDecodable<Position>].self, forKey: .corners)?.resolve()
+            corners = named.map(Set.init)
+        }
+
+        private func has(_ position: Position) -> Bool { corners?.contains(position) ?? true }
+
+        var mask: CACornerMask {
+            var mask: CACornerMask = []
+            if has(.topLeft) { mask.insert(.layerMinXMinYCorner) }
+            if has(.topRight) { mask.insert(.layerMaxXMinYCorner) }
+            if has(.bottomLeft) { mask.insert(.layerMinXMaxYCorner) }
+            if has(.bottomRight) { mask.insert(.layerMaxXMaxYCorner) }
+            return mask
+        }
+
+        /// A rectangle with `radius` at the rounded corners only.
+        func path(in rect: CGRect, radius: CGFloat) -> CGPath {
+            let r = max(0, min(radius, min(rect.width, rect.height) / 2))
+            guard corners != nil else { return CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil) }
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+            for (position, corner, next) in [
+                (Position.topRight, CGPoint(x: rect.maxX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.midY)),
+                (.bottomRight, CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.midX, y: rect.maxY)),
+                (.bottomLeft, CGPoint(x: rect.minX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.midY)),
+                (.topLeft, CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.midX, y: rect.minY)),
+            ] {
+                path.addArc(tangent1End: corner, tangent2End: next, radius: has(position) ? r : 0)
+            }
+            path.closeSubpath()
+            return path
         }
 
         static var none: Corner {
@@ -38,6 +73,12 @@ extension DSL.Model.Style {
         /// becomes a size-scaling capsule; everything else is a fixed radius.
         @available(iOS 26.0, *)
         func uiCornerConfiguration(in size: CGSize) -> UICornerConfiguration {
+            if corners != nil {
+                let r = UICornerRadius(floatLiteral: Double(resolvedRadius(in: size)))
+                return .corners(
+                    topLeftRadius: has(.topLeft) ? r : 0, topRightRadius: has(.topRight) ? r : 0,
+                    bottomLeftRadius: has(.bottomLeft) ? r : 0, bottomRightRadius: has(.bottomRight) ? r : 0)
+            }
             switch radius {
             case .capsule:
                 return .capsule()
@@ -151,5 +192,6 @@ extension CALayer {
         masksToBounds = radius > 0
         cornerRadius = radius
         cornerCurve = cornerStyle.curve.ca
+        maskedCorners = cornerStyle.mask
     }
 }

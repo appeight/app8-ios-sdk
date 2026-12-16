@@ -26,6 +26,16 @@ extension DSL.Model {
         /// among its siblings without reordering the view hierarchy.
         let zIndex: String?
 
+        private enum CodingKeys: String, CodingKey { case enabled, clipsToBounds, zIndex }
+
+        /// Plain values (`true`, `10`) and expressions.
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            enabled = try c.decodeScalarOrExpressionIfPresent(forKey: .enabled)
+            clipsToBounds = try c.decodeScalarOrExpressionIfPresent(forKey: .clipsToBounds)
+            zIndex = try c.decodeScalarOrExpressionIfPresent(forKey: .zIndex)
+        }
+
         /// True when at least one override is declared.
         var hasBindings: Bool {
             enabled != nil || clipsToBounds != nil || zIndex != nil

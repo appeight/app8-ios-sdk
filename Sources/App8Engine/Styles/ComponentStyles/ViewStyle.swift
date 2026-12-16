@@ -34,6 +34,25 @@ extension DSL.Model.Style {
         /// stackView only: insets of the arranged subviews (`top`, `leading`, `bottom`, `trailing`).
         private(set) var layoutMargins: LayoutMargins?
 
+        /// `view` only: the content fades out towards these edges (styles.md, "Edge Fade"). Since 0.7.26.
+        private(set) var edgeFade: EdgeFade?
+
+        struct EdgeFade: Decodable, Sendable {
+            var top: Side?
+            var bottom: Side?
+            var leading: Side?
+            var trailing: Side?
+
+            struct Side: Decodable, Sendable {
+                /// Points over which the content goes from clear to opaque.
+                let length: CGFloat
+                /// Clear points between the edge and the fade.
+                let inset: CGFloat?
+                /// Start from the safe area instead of the edge. Default true.
+                let safeArea: Bool?
+            }
+        }
+
         struct LayoutMargins: Decodable, Sendable, Equatable {
             var top: CGFloat?
             var leading: CGFloat?

@@ -160,6 +160,7 @@ final class A8: App8.DebugInstance {
             throw Error.appInitFailed
         }
 
+        context.appBackground = AppBackgroundView.resolve(app.background, resolver: appService.styleResolver)
         let root = App8RootViewController(app: app, context: context)
 
         context.screenLoader = self
@@ -194,6 +195,7 @@ final class A8: App8.DebugInstance {
             throw Error.appInitFailed
         }
 
+        context.appBackground = AppBackgroundView.resolve(app.background, resolver: appService.styleResolver)
         let root = App8RootViewController(app: app, context: context)
 
         let coordinator = FlowCoordinator(
@@ -255,6 +257,9 @@ final class A8: App8.DebugInstance {
                     context.appId = model.id
                     let persistenceId = model.persistenceId(hostId: ds.persistenceId)
                     context.persistenceId = persistenceId
+                    if let operations = model.operations {
+                        await self.appService?.operations.define(operations)
+                    }
                     if let variables = model.variables {
                         await self.appService?.defineAppVariables(variables, appId: persistenceId)
                     }
@@ -303,7 +308,7 @@ final class A8: App8.DebugInstance {
             }
 
             if self.styles.isEmpty {
-                let stylesData = try await ds.getStyles()
+                let stylesData = await self.followingScreen(try await ds.getStyles())
                 var flatStyleItems: [DSL.Model.Style.`Any`] = stylesData.enumerated()
                     .compactMap { i, data -> [DSL.Model.Style.`Any`]? in
                         guard String(data: data, encoding: .utf8) != nil else {
@@ -352,7 +357,7 @@ final class A8: App8.DebugInstance {
             }
 
             if self.templateResolver == nil {
-                let componentsData = try await ds.getComponents()
+                let componentsData = await self.followingScreen(try await ds.getComponents())
                 let templateItems: [DSL.Model.Component.Template] = componentsData.compactMap { data in
                     do {
                         return try LenientDocumentDecoding.decode(DSL.Model.Component.Template.self, from: data, using: self.decoder) {
@@ -410,7 +415,7 @@ final class A8: App8.DebugInstance {
             }
 
             if self.initialScreen == nil {
-                let screenData = try await ds.getScreen(screenId: initialScreenId)
+                let screenData = await followingScreen([try await ds.getScreen(screenId: initialScreenId)])[0]
                 guard String(data: screenData, encoding: .utf8) != nil else {
                     throw Self.Error.invalidUTF8("\(initialScreenId).json")
                 }
@@ -432,6 +437,12 @@ final class A8: App8.DebugInstance {
         }
     }
     
+    /// Documents with their numbers that follow the screen worked out (`ScreenNumbers`).
+    private func followingScreen(_ documents: [Data]) async -> [Data] {
+        guard let service = appService else { return documents }
+        return await MainActor.run { documents.map(service.resolveScreenNumbers) }
+    }
+
     private func decodeComponent<T: Decodable>(_ data: Data, as type: T.Type) throws -> DSL.Model.Component.`Any` {
         // Templates expanded, platform overrides applied (platforms.md).
         let processedData = try TemplatePreprocessor.prepareScreen(data, resolver: templateResolver)
@@ -631,7 +642,7 @@ extension A8: ScreenLoaderProtocol {
             throw Error.dataSourceDeallocated
         }
 
-        let screenData = try await ds.getScreen(screenId: id)
+        let screenData = await followingScreen([try await ds.getScreen(screenId: id)])[0]
 
         guard String(data: screenData, encoding: .utf8) != nil else {
             throw Error.invalidUTF8("\(id).json")
@@ -834,7 +845,7 @@ extension A8 {
 
         let screenData: Data
         do {
-            screenData = try await ds.getScreen(screenId: screenId)
+            screenData = await followingScreen([try await ds.getScreen(screenId: screenId)])[0]
         } catch {
             throw Error.screenNotFound(screenId)
         }
