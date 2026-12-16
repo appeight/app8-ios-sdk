@@ -20,8 +20,13 @@ enum ScreenNumbers {
         "itemWidth", "itemHeight", "estimatedItemWidth", "estimatedItemHeight", "estimatedWidth", "estimatedHeight",
         "radius", "cornerRadius", "blurRadius", "lineWidth",
         "size", "fontSize", "symbolFontSize", "lineHeight", "letterSpacing", "numberOfLines", "columns",
-        "indicatorSize", "indicatorSpacing"
+        "indicatorSize", "indicatorSpacing",
+        "bottomOffset", "sideInset"
     ]
+
+    /// Keys that are numbers only inside one object: a tab bar's `barStyle.height`
+    /// (a layout `height` elsewhere takes any expression and follows it live).
+    static let keysInside: [String: Set<String>] = ["barStyle": ["height"]]
 
     /// `data` with the expressions replaced by their values; unchanged when it has none.
     @MainActor
@@ -29,7 +34,7 @@ enum ScreenNumbers {
         guard !names.isEmpty, data.range(of: Data("{{".utf8)) != nil,
               names.contains(where: { data.range(of: Data(($0 == "screen" ? "screen." : $0).utf8)) != nil }),
               let json = try? JSONDecoder().decode(JSONValue.self, from: data) else { return data }
-        let resolved = resolve(json, key: nil, names: names, resolver: PropertyResolver(), context: context)
+        let resolved = resolve(json, key: nil, parent: nil, names: names, resolver: PropertyResolver(), context: context)
         return resolved == json ? data : (try? JSONEncoder().encode(resolved)) ?? data
     }
 
@@ -51,14 +56,14 @@ enum ScreenNumbers {
     }
 
     @MainActor
-    private static func resolve(_ value: JSONValue, key: String?, names: Set<String>, resolver: PropertyResolver, context: VariableContext) -> JSONValue {
+    private static func resolve(_ value: JSONValue, key: String?, parent: String?, names: Set<String>, resolver: PropertyResolver, context: VariableContext) -> JSONValue {
         switch value {
         case .object(let object):
-            return .object(Dictionary(uniqueKeysWithValues: object.map { ($0, resolve($1, key: $0, names: names, resolver: resolver, context: context)) }))
+            return .object(Dictionary(uniqueKeysWithValues: object.map { ($0, resolve($1, key: $0, parent: key, names: names, resolver: resolver, context: context)) }))
         case .array(let array):
-            return .array(array.map { resolve($0, key: nil, names: names, resolver: resolver, context: context) })
+            return .array(array.map { resolve($0, key: nil, parent: nil, names: names, resolver: resolver, context: context) })
         case .string(let text):
-            guard let key, keys.contains(key), text.contains("{{"),
+            guard let key, keys.contains(key) || parent.flatMap({ keysInside[$0] })?.contains(key) == true, text.contains("{{"),
                   let read = ExpressionDependencies.names(in: [text]), !read.isEmpty, read.isSubset(of: names),
                   let number = (try? resolver.resolve(text, context: context)) as? NSNumber else { return value }
             return .number(number.doubleValue)

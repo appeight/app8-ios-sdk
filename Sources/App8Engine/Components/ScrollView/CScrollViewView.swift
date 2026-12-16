@@ -929,6 +929,9 @@ final class App8ZoomingScrollView: UIScrollView {
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        // The back swipe's edge zone (BackSwipeEdge): a sideways scroll view leaves it alone.
+        if gestureRecognizer === panGestureRecognizer, contentSize.width > bounds.width + 0.5,
+           BackSwipeEdge.claims(panGestureRecognizer, in: self) { return false }
         guard passesEdgePansToPager, gestureRecognizer === panGestureRecognizer else {
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }

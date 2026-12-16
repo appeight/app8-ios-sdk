@@ -2488,37 +2488,17 @@ final class App8CollectionView: UICollectionView {
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if refusesVerticalPans, gestureRecognizer === panGestureRecognizer {
-            let v = panGestureRecognizer.velocity(in: self)
-            if contentSize.height <= bounds.height + 1, abs(v.y) > abs(v.x) { return false }
+        if gestureRecognizer === panGestureRecognizer {
+            if refusesVerticalPans {
+                let v = panGestureRecognizer.velocity(in: self)
+                if contentSize.height <= bounds.height + 1, abs(v.y) > abs(v.x) { return false }
+            }
             // A pan from the leading screen edge is the back / dismiss gesture,
-            // even over a pager (spec: native zoom, leading-edge swipe).
-            if v.x > 0, let window, isLeadingEdgeTouch(in: window), screenCanGoBack { return false }
+            // over a pager or a rail alike (navigation.md, "Swipe back").
+            if BackSwipeEdge.claims(panGestureRecognizer, in: self) { return false }
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
-    static let edgeWidth: CGFloat = 20
-
-    private func isLeadingEdgeTouch(in window: UIWindow) -> Bool {
-        let x = panGestureRecognizer.location(in: window).x
-        let start = x - panGestureRecognizer.translation(in: window).x
-        if effectiveUserInterfaceLayoutDirection == .rightToLeft {
-            return start > window.bounds.width - Self.edgeWidth
-        }
-        return start < Self.edgeWidth
-    }
-
-    /// Whether the screen showing this view can be popped or dismissed.
-    private var screenCanGoBack: Bool {
-        var responder: UIResponder? = self
-        while let r = responder {
-            if let vc = r as? UIViewController {
-                if let nav = vc.navigationController, nav.viewControllers.count > 1, nav.topViewController === vc { return true }
-                if vc.presentingViewController != nil { return true }
-            }
-            responder = r.next
-        }
-        return false
-    }
+    static let edgeWidth: CGFloat = BackSwipeEdge.width
 }
