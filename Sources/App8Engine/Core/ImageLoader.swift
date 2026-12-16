@@ -108,6 +108,29 @@ final class ImageLoader {
         return data
     }
 
+    // MARK: - Images served by the data source
+
+    /// A data-source image (`getAsset`) decoded earlier, by asset id and name:
+    /// lets an image built again (the same picture on the next screen, a
+    /// list pushed after the one it was opened from) show in the pass that
+    /// builds it, so it is there in the first frame of a push.
+    func cachedAsset(id: String?, name: String?) -> UIImage? {
+        guard let key = Self.assetKey(id: id, name: name) else { return nil }
+        return imageCache.object(forKey: key as NSString)
+    }
+
+    func storeAsset(_ image: UIImage, id: String?, name: String?) {
+        guard let key = Self.assetKey(id: id, name: name) else { return }
+        imageCache.setObject(image, forKey: key as NSString, cost: Self.estimatedCost(of: image))
+    }
+
+    /// Asset keys cannot collide with URL keys: they start with a scheme no URL uses here.
+    nonisolated static func assetKey(id: String?, name: String?) -> String? {
+        let id = id?.isEmpty == false ? id : nil, name = name?.isEmpty == false ? name : nil
+        guard id != nil || name != nil else { return nil }
+        return "app8-asset:\(id ?? "")|\(name ?? "")"
+    }
+
     /// Clear both data and decoded image caches.
     func clearCache() {
         dataCache.removeAllObjects()

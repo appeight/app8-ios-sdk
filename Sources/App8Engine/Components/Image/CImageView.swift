@@ -139,12 +139,16 @@ class CImageView: App8BaseView<DSL.Model.Component.Image.C>, CViewProtocol {
             // The compiled image (if any) shows at once; the data source's
             // replaces it when it has one.
             let renderingMode = viewModel.currentStyle?.renderingMode?.ui ?? .automatic
-            imageView.image = UIImage(named: name)?.withRenderingMode(renderingMode)
+            let loader = viewModel.service.imageLoader
+            // The data source's picture decoded before shows at once (the
+            // first frame of a push); it is still asked again below.
+            imageView.image = (loader.cachedAsset(id: nil, name: name) ?? UIImage(named: name))?.withRenderingMode(renderingMode)
             let dataSource = viewModel.service.dataSource
             Task { [weak self] in
                 guard let data = try? await dataSource.getAsset(assetId: nil, assetName: name),
                       let decoded = await ImageLoader.decodeForDisplay(data: data) else { return }
                 await MainActor.run {
+                    loader.storeAsset(decoded, id: nil, name: name)
                     guard let self, self.lastLoadedImageKey == name else { return }
                     self.imageView.image = decoded.withRenderingMode(renderingMode)
                 }
@@ -185,6 +189,7 @@ class CImageView: App8BaseView<DSL.Model.Component.Image.C>, CViewProtocol {
             // opened from, say) shows at once; the load below still runs and
             // lets the data source replace it.
             imageView.image = effectiveUrl.flatMap { viewModel.service.imageLoader.cachedImage(urlString: $0) }
+                ?? viewModel.service.imageLoader.cachedAsset(id: remoteAsset.id, name: resolvedName ?? effectiveUrl)
             // Prefer the data source: it owns prefetched assets and resolves
             // them by id/name from a cache the host app populates. Only fall
             // back to URL when the asset isn't in the data source — typically
@@ -195,7 +200,10 @@ class CImageView: App8BaseView<DSL.Model.Component.Image.C>, CViewProtocol {
             Task { [weak self] in
                 if let imageData = try? await dataSource.getAsset(assetId: assetId, assetName: resolvedName),
                    let decoded = await ImageLoader.decodeForDisplay(data: imageData) {
-                    await MainActor.run { self?.imageView.image = decoded }
+                    await MainActor.run {
+                        loader.storeAsset(decoded, id: assetId, name: resolvedName ?? effectiveUrl)
+                        self?.imageView.image = decoded
+                    }
                     return
                 }
                 if let effectiveUrl,
