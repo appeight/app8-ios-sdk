@@ -69,6 +69,47 @@ extension DSL.Model.Component.Collection {
 
         // Swipe actions (vertical layouts only)
         let swipeActions: SwipeActions?
+
+        /// Keeps an item in view (collections.md, "Scroll to an Item"). Since 0.7.27.
+        let scrollToItem: ScrollToItem?
+    }
+
+    /// `scrollToItem`: `id` (expression) matched with the items' identity,
+    /// `position` and `animated`. Lenient: a mistyped field is its default,
+    /// a value that is not an object is no `scrollToItem`.
+    struct ScrollToItem: Decodable, Sendable {
+        enum Position: String, Sendable { case center, start, end, visible }
+        let id: String?
+        /// A section's key instead of `id`: the section's header (its first
+        /// item without one) is put at `position`.
+        let section: String?
+        let position: Position
+        let animated: Bool
+
+        init(id: String?, section: String? = nil, position: Position = .center, animated: Bool = true) {
+            self.id = id
+            self.section = section
+            self.position = position
+            self.animated = animated
+        }
+
+        private enum CodingKeys: String, CodingKey { case id, section, position, animated }
+
+        init(from decoder: Decoder) throws {
+            guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
+                self.init(id: nil)
+                return
+            }
+            let id: String?
+            if let s = try? c.decode(String.self, forKey: .id) { id = s }
+            else if let i = try? c.decode(Int.self, forKey: .id) { id = String(i) }
+            else if let d = try? c.decode(Double.self, forKey: .id) { id = String(d) }
+            else { id = nil }
+            let position = (try? c.decode(String.self, forKey: .position)).flatMap(Position.init(rawValue:)) ?? .center
+            let section = try? c.decode(String.self, forKey: .section)
+            self.init(id: section == nil ? id : nil, section: section, position: position,
+                      animated: (try? c.decode(Bool.self, forKey: .animated)) ?? true)
+        }
     }
 
     // MARK: - Swipe Actions

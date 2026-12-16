@@ -625,6 +625,34 @@ final class CCollectionViewModel: CBaseViewModel<CollectionContent> {
         })
     }
 
+    /// `scrollToItem`: the item whose identity (the value at `changes.itemId`,
+    /// else `id`) reads as `id`; the first one when several do.
+    func indexPath(ofItem id: String, in sections: [Section]) -> IndexPath? {
+        let key = component.properties.changes?.itemId ?? "id"
+        for (s, section) in sections.enumerated() {
+            for (i, item) in section.items.enumerated()
+            where Self.identityText(valueAtKeyPath(item.data.value, keyPath: key)) == id {
+                return IndexPath(item: i, section: s)
+            }
+        }
+        return nil
+    }
+
+    /// A value as identity text: strings as they are, whole numbers without a
+    /// fraction; nothing for null, empty text and other kinds.
+    static func identityText(_ value: Any?) -> String? {
+        switch value {
+        case let s as String: return s.isEmpty ? nil : s
+        case let i as Int: return String(i)
+        case let d as Double where d.isFinite:
+            return d == d.rounded() && abs(d) < 1e15 ? String(Int(d)) : String(d)
+        case let n as NSNumber: return identityText(n.doubleValue)
+        case let b as Bool: return b ? "true" : "false"
+        case let v as AnyCodableValue: return identityText(v.value)
+        default: return nil
+        }
+    }
+
     /// Update item variable in an existing ViewModel's store
     func updateItemVariable(in viewModel: ComponentViewModelAbstract, with item: ItemWrapper) {
         var itemValue: Any = item.data.value

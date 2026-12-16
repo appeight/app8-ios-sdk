@@ -144,6 +144,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
 
         bindSections()
         bindCurrentPageVariable()
+        bindScrollToItem()
         bindEmptyState()
         bindLoadingState()
         bindErrorState()
@@ -838,6 +839,162 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         }
     }
 
+    // MARK: - scrollToItem (collections.md, "Scroll to an Item")
+
+    /// What `scrollToItem` names last: `item:<identity>` or `section:<key>`.
+    private var scrollItemTarget: String?
+    /// A placement not made yet (no layout, or the item is not in the data yet).
+    private var scrollItemPending: (id: String, animated: Bool)?
+    /// The first placement was made: later ones may animate.
+    private var scrollItemPlaced = false
+
+    private func resolveScrollItemId() -> String? {
+        guard let viewModel, let spec = viewModel.component.properties.scrollToItem,
+              let raw = spec.section ?? spec.id else { return nil }
+        let value: Any = raw.contains("{{") ? viewModel.resolveProperty(raw) : raw
+        return CCollectionViewModel.identityText(value).map { (spec.section != nil ? "section:" : "item:") + $0 }
+    }
+
+    /// The frame `scrollToItem` places: the item's, or the section's header
+    /// (its first item without one).
+    private func scrollItemFrame(_ target: String) -> CGRect? {
+        guard let viewModel else { return nil }
+        if target.hasPrefix("item:") {
+            guard let indexPath = viewModel.indexPath(ofItem: String(target.dropFirst(5)), in: sections),
+                  indexPath.section < collectionView.numberOfSections,
+                  indexPath.item < collectionView.numberOfItems(inSection: indexPath.section) else { return nil }
+            collectionView.layoutIfNeeded()
+            return collectionView.layoutAttributesForItem(at: indexPath)?.frame
+        }
+        let key = String(target.dropFirst(8))
+        guard let s = sections.firstIndex(where: { $0.key == key || $0.id == key }), s < collectionView.numberOfSections else { return nil }
+        collectionView.layoutIfNeeded()
+        let first = IndexPath(item: 0, section: s)
+        if let header = collectionView.layoutAttributesForSupplementaryElement(ofKind: UICollectionView.elementKindSectionHeader, at: first),
+           header.frame.height > 0 { return header.frame }
+        guard collectionView.numberOfItems(inSection: s) > 0 else { return nil }
+        return collectionView.layoutAttributesForItem(at: first)?.frame
+    }
+
+    private func bindScrollToItem() {
+        guard let viewModel, let spec = viewModel.component.properties.scrollToItem, spec.id != nil || spec.section != nil else { return }
+        scrollItemTarget = resolveScrollItemId()
+        if let id = scrollItemTarget {
+            scrollItemPending = (id, false)
+            setNeedsLayout()
+        }
+        viewModel.variableStore.anyVariableChanged
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let id = self.resolveScrollItemId()
+                guard id != self.scrollItemTarget else { return }
+                self.scrollItemTarget = id
+                guard let id else { self.scrollItemPending = nil; return }
+                // A finger on the list wins: the change does not move it.
+                if self.scrollItemPlaced, self.isUserScrolling(self.scrollItemScroller()) { self.scrollItemPending = nil; return }
+                self.scrollItemPending = (id, self.scrollItemPlaced && spec.animated && self.window != nil)
+                self.applyPendingScrollToItem()
+            }
+            .store(in: &cancellables)
+        // Data that comes later: place the item once it is there.
+        viewModel.sections
+            .receiveOnMain()
+            .sink { [weak self] _ in
+                guard let self, self.scrollItemPending != nil else { return }
+                DispatchQueue.main.async { [weak self] in self?.applyPendingScrollToItem() }
+            }
+            .store(in: &cancellables)
+    }
+
+    private func isUserScrolling(_ scroller: UIScrollView?) -> Bool {
+        guard let scroller else { return false }
+        return scroller.isTracking || scroller.isDragging || scroller.isDecelerating
+    }
+
+    /// The scroll view that moves along the collection's axis: the
+    /// collection view, or for a horizontal list laid out as an orthogonal
+    /// section the scroll view UIKit embeds for it.
+    private func scrollItemScroller(near frame: CGRect? = nil) -> UIScrollView? {
+        guard viewModel?.component.properties.layout?.type == .horizontal, !usesNativeHorizontalPaging else { return collectionView }
+        let embedded = collectionView.subviews.compactMap { $0 as? UIScrollView }.filter { $0 !== collectionView }
+        guard let frame else { return embedded.first }
+        return embedded.first { $0.frame.minY - 0.5 <= frame.midY && frame.midY <= $0.frame.maxY + 0.5 } ?? embedded.first
+    }
+
+    private func applyPendingScrollToItem() {
+        guard let pending = scrollItemPending, let viewModel,
+              let spec = viewModel.component.properties.scrollToItem,
+              collectionView.bounds.width > 0, collectionView.bounds.height > 0,
+              let itemFrame = scrollItemFrame(pending.id),
+              let scroller = scrollItemScroller(near: itemFrame) else { return }
+        let horizontal = viewModel.component.properties.layout?.type == .horizontal
+        let insets = viewModel.component.properties.layout?.contentInsets
+        let offset: CGFloat
+        if scroller === collectionView {
+            let adjusted = collectionView.adjustedContentInset
+            let content = collectionView.collectionViewLayout.collectionViewContentSize
+            let (before, after) = horizontal ? (adjusted.left, adjusted.right) : (adjusted.top, adjusted.bottom)
+            let length = horizontal ? scroller.bounds.width : scroller.bounds.height
+            offset = Self.scrollToItemOffset(
+                start: horizontal ? itemFrame.minX : itemFrame.minY,
+                end: horizontal ? itemFrame.maxX : itemFrame.maxY,
+                current: horizontal ? scroller.contentOffset.x : scroller.contentOffset.y,
+                view: length, before: before, after: after,
+                lowest: -before, highest: (horizontal ? content.width : content.height) + after - length,
+                position: spec.position)
+        } else {
+            // Orthogonal section: UIKit's embedded scroll view sits inside the
+            // section's insets (its frame) and takes the item frames of the
+            // collection; a point x of the content shows at
+            // frame.minX + x - contentOffset.x. Worked out in the collection's
+            // own width, with the section insets kept at the ends.
+            let shift = scroller.frame.minX
+            let left = insets?.left ?? 0, right = insets?.right ?? 0
+            let lowest = -scroller.contentInset.left - shift
+            let highest = scroller.contentSize.width + scroller.contentInset.right - scroller.bounds.width - shift
+            offset = shift + Self.scrollToItemOffset(
+                start: itemFrame.minX, end: itemFrame.maxX,
+                current: scroller.contentOffset.x - shift, view: collectionView.bounds.width, before: left, after: right,
+                lowest: lowest, highest: highest, position: spec.position)
+        }
+        scrollItemPending = nil
+        scrollItemPlaced = true
+        let target = horizontal ? CGPoint(x: offset, y: scroller.contentOffset.y) : CGPoint(x: scroller.contentOffset.x, y: offset)
+        guard abs(horizontal ? target.x - scroller.contentOffset.x : target.y - scroller.contentOffset.y) > 0.25 else { return }
+        if pending.animated, scroller !== collectionView {
+            // UIKit's embedded scroll view of an orthogonal section does not
+            // run an animated setContentOffset: animate the offset itself.
+            UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState]) {
+                scroller.contentOffset = target
+                scroller.layoutIfNeeded()
+            }
+        } else {
+            scroller.setContentOffset(target, animated: pending.animated)
+        }
+    }
+
+    /// Where a scroll view rests to show an item from `start` to `end` (along
+    /// its axis, in content coordinates) at `position`. `before` / `after`:
+    /// the insets kept at the two ends (`start` rests the item at `before`,
+    /// `center` centres it between them). Clamped to `lowest`...`highest`.
+    static func scrollToItemOffset(start: CGFloat, end: CGFloat, current: CGFloat, view: CGFloat,
+                                   before: CGFloat, after: CGFloat, lowest: CGFloat, highest: CGFloat,
+                                   position: DSL.Model.Component.Collection.ScrollToItem.Position) -> CGFloat {
+        let atStart = start - before
+        let atEnd = end + after - view
+        let wanted: CGFloat
+        switch position {
+        case .center: wanted = (start + end) / 2 - before - (view - before - after) / 2
+        case .start: wanted = atStart
+        case .end: wanted = atEnd
+        case .visible:
+            if atStart >= current - 0.5, atEnd <= current + 0.5 { wanted = current }
+            else if atStart < current { wanted = atStart }
+            else { wanted = atEnd }
+        }
+        return min(max(wanted, lowest), max(lowest, highest))
+    }
+
     /// Self-sizing (`scrollEnabled: false`): the height follows the content
     /// size whenever it changes — new data, a variable change, a width change
     /// (e.g. a grid that was laid out while hidden).
@@ -905,6 +1062,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             collectionView.layoutIfNeeded()
             applyPendingPage(animated: false)
         }
+        if scrollItemPending != nil { applyPendingScrollToItem() }
         recordRestingPageIfNeeded()
     }
 
