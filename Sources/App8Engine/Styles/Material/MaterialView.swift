@@ -29,6 +29,24 @@ final class MaterialView: UIView {
     }
 
     private var trackedLayers: [TrackedLayer] = []
+
+    /// Loads image fills (styles.md, Image Fill). Owners that know their
+    /// engine set it; others use the engine that started last.
+    weak var imageFillLoader: ImageFillLoading? {
+        didSet { reloadImageFills() }
+    }
+    /// The loader of the engine that started last, for materials whose owner
+    /// has no engine at hand (section cards, tab bars).
+    static weak var defaultImageFillLoader: ImageFillLoading?
+
+    private var effectiveImageFillLoader: ImageFillLoading? { imageFillLoader ?? Self.defaultImageFillLoader }
+
+    /// The image fill layers, bottom to top (tests).
+    var imageFillLayers: [ImageFillLayer] { trackedLayers.compactMap { $0.layer as? ImageFillLayer } }
+
+    private func reloadImageFills() {
+        for layer in imageFillLayers { layer.update(fill: layer.fill, loader: effectiveImageFillLoader) }
+    }
     private var trackedViews: [TrackedView] = []
 
     // MARK: - Adaptive glass (styles.md, glassAppearance)
@@ -446,6 +464,13 @@ final class MaterialView: UIView {
     /// `nil` animation, the surrounding transaction has actions disabled, so
     /// changes still apply instantaneously.
     private func updateFillLayerInPlace(_ layer: CALayer, fill: Fill, cornerStyle: DSL.Model.Style.Corner?) -> Bool {
+        if fill.solid == nil, fill.gradient == nil, let image = fill.image {
+            guard let imageLayer = layer as? ImageFillLayer else { return false }
+            imageLayer.update(fill: image, loader: effectiveImageFillLoader)
+            imageLayer.apply(cornerStyle: cornerStyle ?? .none)
+            return true
+        }
+        if layer is ImageFillLayer { return false }
         if let solid = fill.solid?.ui {
             let resolvedColor = solid.resolvedColor(with: traitCollection)
             layer.backgroundColor = resolvedColor.cgColor
@@ -473,11 +498,15 @@ final class MaterialView: UIView {
         switch typeKey {
         case .fill:
             if let fillStyle: Fill.Entity = style.asConcreteEntity() {
-                return Fill.LayerFactory.makeLayer(
+                let made = Fill.LayerFactory.makeLayer(
                     style: fillStyle.content,
                     cornerStyle: cornerStyle?.content,
                     in: self
                 )
+                if let imageLayer = made as? ImageFillLayer {
+                    imageLayer.update(fill: imageLayer.fill, loader: effectiveImageFillLoader)
+                }
+                return made
             }
         case .outline:
             if let outlineStyle: Outline.Entity = style.asConcreteEntity() {
@@ -523,6 +552,7 @@ final class MaterialView: UIView {
         case .material:
             if let nestedMaterial: Material.Entity = style.asConcreteEntity() {
                 let nestedView = MaterialView()
+                nestedView.imageFillLoader = imageFillLoader
                 nestedView.update(material: nestedMaterial.content)
                 return nestedView
             }
