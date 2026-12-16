@@ -24,7 +24,7 @@ final class App8TransitionManager: NSObject, UIViewControllerTransitioningDelega
     var onAnchorTap: (() -> Void)?
 
     private var interactiveDriver: App8InteractiveTransitionDriver?
-    private weak var presentationController: App8DimmingPresentationController?
+    private(set) weak var presentationController: App8DimmingPresentationController?
 
     init(resolved: DSL.Model.ScreenTransition.Resolved) {
         self.resolved = resolved

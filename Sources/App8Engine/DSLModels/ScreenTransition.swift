@@ -335,9 +335,12 @@ extension DSL.Model {
         }
 
         /// Modal-only backdrop dimming.
-        struct Dimming: Decodable, Sendable {
+        struct Dimming: Decodable, @unchecked Sendable {
             /// Hex colour for the dimming view. Defaults to black.
             var color: DSL.Model.Style.Color.Hex?
+            /// A material drawn instead of `color` (fills, gradients, blur;
+            /// transitions.md, "Dimming as a material"). Since 0.7.27.
+            var material: DSL.Model.Style.Material?
             /// Peak opacity `0…1`.
             var opacity: Double
             /// Whether tapping the dimmed backdrop dismisses the modal. Default `true`.
@@ -349,11 +352,14 @@ extension DSL.Model {
                 self.dismissOnTap = dismissOnTap
             }
 
-            private enum CodingKeys: String, CodingKey { case color, opacity, dismissOnTap }
+            private enum CodingKeys: String, CodingKey { case color, opacity, dismissOnTap, material }
 
             init(from decoder: any Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 self.color = try c.decodeIfPresent(DSL.Model.Style.Color.Hex.self, forKey: .color)
+                // Lenient: a material that does not decode is left out (the colour draws).
+                self.material = (try? c.decodeIfPresent(DSL.Model.Style.Material.self, forKey: .material)) ?? nil
+                if self.material?.layers.isEmpty == true { self.material = nil }
                 self.opacity = (try c.decodeIfPresent(Double.self, forKey: .opacity)) ?? 0.4
                 self.dismissOnTap = (try c.decodeIfPresent(Bool.self, forKey: .dismissOnTap)) ?? true
             }

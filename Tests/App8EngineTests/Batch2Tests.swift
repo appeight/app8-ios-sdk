@@ -136,4 +136,158 @@ final class Batch2Tests: XCTestCase {
         let wrong = try JSONDecoder().decode(DSL.Model.Component.Collection.ScrollToItem.self, from: Data(#""d1""#.utf8))
         XCTAssertNil(wrong.id)
     }
+
+    // MARK: - App harness (a window in a scene, as ShellTests)
+
+    private var window: UIWindow!
+    private var instance: App8.Instance!
+
+    override func tearDown() async throws {
+        window?.rootViewController = nil
+        window = nil
+        instance = nil
+    }
+
+    private static func screen(_ id: String, children: [Any] = [], extra: [String: Any] = [:]) -> [String: Any] {
+        var content: [String: Any] = ["navigationBar": ["hidden": true], "children": children]
+        content.merge(extra) { $1 }
+        return ["type": "screen", "id": id, "content": content]
+    }
+
+    private static func envelope(screens: [String: Any], app: [String: Any] = [:]) -> [String: Any] {
+        var appJSON: [String: Any] = ["title": "Batch", "defaultUserInterfaceStyle": "light",
+                                      "navigation": ["startFlow": "f", "flows": [["id": "f", "startScreen": "home"]]]]
+        appJSON.merge(app) { $1 }
+        return ["bundle": ["app": appJSON, "styles": [[Any]()], "components": [Any](), "screens": screens] as [String: Any]]
+    }
+
+    private func start(_ envelope: [String: Any]) async throws {
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        } else {
+            window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        }
+        window.makeKeyAndVisible()
+        instance = App8.instance(dataSource: try ShellTests.DS(envelope: envelope))
+        window.rootViewController = try await instance.startApp()
+        window.layoutIfNeeded()
+        try await wait(0.8)
+    }
+
+    private func wait(_ seconds: Double = 0.5) async throws {
+        for _ in 0..<Int(seconds * 20) { try await Task.sleep(nanoseconds: 50_000_000) }
+        window?.layoutIfNeeded()
+    }
+
+    private func find<T>(_ type: T.Type, in vc: UIViewController?) -> T? {
+        guard let vc else { return nil }
+        if let hit = vc as? T { return hit }
+        for child in vc.children { if let hit = find(type, in: child) { return hit } }
+        if let presented = vc.presentedViewController, presented !== vc { return find(type, in: presented) }
+        return nil
+    }
+
+    private func tap(_ id: String) throws {
+        let view = try XCTUnwrap(all(window).first { $0.accessibilityIdentifier == id && $0 is AnchorTapForwarding } as? AnchorTapForwarding, "view \(id)")
+        view.forwardTap()
+    }
+
+    private var appStore: VariableStore? { (instance as? A8)?.appService?.appVariableStore }
+
+    // MARK: - 2. Popup height from its content, 3. dimming as a material
+
+    private static func box(_ id: String, _ constraints: [[String: Any]], hidden: String? = nil) -> [String: Any] {
+        var content: [String: Any] = ["layout": ["constraints": constraints], "style": ["backgroundColor": "#CCCCCC"]]
+        if let hidden { content["properties"] = ["isHidden": hidden] }
+        return ["type": "view", "id": id, "content": content]
+    }
+
+    private static func popupApp(presentation: [String: Any], dimming: [String: Any]? = nil) -> [String: Any] {
+        var transition: [String: Any] = ["preset": "popup", "presentation": presentation]
+        if let dimming { transition["dimming"] = dimming }
+        let open: [String: Any] = ["type": "view", "id": "open", "content": [
+            "layout": ["top": 300, "leading": 40, "width": 120, "height": 44],
+            "style": ["backgroundColor": "#3366FF"],
+            "actions": ["tap": [["type": "navigation", "nextScreen": "card", "transition": transition]]],
+        ] as [String: Any]]
+        let card = screen("card", children: [
+            box("first", [["type": "top", "target": "superview", "constant": 20], ["type": "leading", "target": "superview"],
+                          ["type": "trailing", "target": "superview"], ["type": "height", "constant": 100]]),
+            ["type": "label", "id": "extra", "content": [
+                "properties": ["text": "{{more ? 'One line of text that goes on. A second line of text that goes on. A third line of text that goes on and on.' : 'Short'}}", "numberOfLines": 0],
+                "layout": ["constraints": [["type": "top", "target": "first", "attribute": "bottom", "constant": 10], ["type": "leading", "target": "superview", "constant": 16],
+                                           ["type": "trailing", "target": "superview", "constant": -16]]],
+            ] as [String: Any]],
+            box("second", [["type": "top", "target": "extra", "attribute": "bottom", "constant": 10], ["type": "leading", "target": "superview"],
+                           ["type": "trailing", "target": "superview"], ["type": "height", "constant": 50],
+                           ["type": "bottom", "target": "superview", "constant": -16]]),
+        ], extra: ["style": ["backgroundColor": "#FFFFFF"]])
+        return envelope(screens: ["home": screen("home", children: [open]), "card": card],
+                        app: ["variables": ["more": ["type": "boolean", "initialValue": false]]])
+    }
+
+    func testPopupHeightFollowsItsContent() async throws {
+        try await start(Self.popupApp(presentation: ["width": 300, "height": "content"]))
+        try tap("open")
+        try await wait(1.0)
+        let modal = try XCTUnwrap(find(ModalViewController.self, in: window.rootViewController), "the popup opened")
+        guard modal.presentationController?.containerView != nil else { return }
+        let first = modal.view.convert(modal.view.bounds, to: nil)
+        XCTAssertEqual(first.width, 300, accuracy: 0.5)
+        let measured = try XCTUnwrap(modal.transitionManager?.presentationController?.presentation?.contentHeight)
+        XCTAssertEqual(first.height, measured, accuracy: 0.5)
+        XCTAssertEqual(first.midY, 874 / 2 + (window.safeAreaInsets.top - window.safeAreaInsets.bottom) / 2, accuracy: 1, "centred")
+        let second = try XCTUnwrap(all(modal.view).first { $0.accessibilityIdentifier == "second" })
+        XCTAssertEqual(modal.view.convert(second.frame, from: second.superview).maxY, first.height - 16, accuracy: 1, "the bottom child 16 above the card's bottom")
+        // The card follows a change of its content.
+        let before = first.height
+        try appStore?.setValue(name: "more", value: true)
+        try await wait(1.0)
+        let grown = modal.view.convert(modal.view.bounds, to: nil)
+        XCTAssertGreaterThan(grown.height, before + 20, "the longer text made it taller")
+        XCTAssertEqual(grown.height, modal.transitionManager?.presentationController?.presentation?.contentHeight ?? 0, accuracy: 0.5)
+    }
+
+    func testPopupHeightStopsAtMaxHeight() async throws {
+        try await start(Self.popupApp(presentation: ["width": 300, "height": "content", "maxHeight": 120]))
+        try tap("open")
+        try await wait(1.0)
+        let modal = try XCTUnwrap(find(ModalViewController.self, in: window.rootViewController))
+        guard modal.presentationController?.containerView != nil else { return }
+        XCTAssertEqual(modal.view.bounds.height, 120, accuracy: 0.5)
+    }
+
+    func testDimmingDrawsItsMaterial() async throws {
+        let material: [[String: Any]] = [["id": "shade", "type": "fill", "content": ["gradient": [
+            "start": ["x": 0.5, "y": 0, "color": "#00000000"], "end": ["x": 0.5, "y": 1, "color": "#000000AA"]]]]]
+        try await start(Self.popupApp(presentation: ["width": 300, "height": 200], dimming: ["opacity": 1, "material": material]))
+        try tap("open")
+        try await wait(1.0)
+        let modal = try XCTUnwrap(find(ModalViewController.self, in: window.rootViewController))
+        guard let container = modal.presentationController?.containerView else { return }
+        let dim = try XCTUnwrap(all(container).first { $0.accessibilityIdentifier == "app8.dimming" })
+        XCTAssertEqual(dim.alpha, 1, accuracy: 0.01, "faded in to opacity")
+        XCTAssertNotNil(all(dim).first { $0 is MaterialView }, "the material draws")
+        XCTAssertNil(dim.backgroundColor, "instead of the colour")
+    }
+
+    func testModalContentHeightAndDimmingMaterialDecode() throws {
+        let p = try JSONDecoder().decode(DSL.Model.ScreenTransition.ModalPresentation.self,
+                                         from: Data(#"{ "height": "content", "maxHeight": "50%" }"#.utf8))
+        XCTAssertEqual(p.height, .content)
+        XCTAssertEqual(p.maxHeight, .fraction(0.5))
+        let lenient = try JSONDecoder().decode(DSL.Model.ScreenTransition.ModalPresentation.self, from: Data(#"{ "maxHeight": true }"#.utf8))
+        XCTAssertNil(lenient.maxHeight)
+        let d = try JSONDecoder().decode(DSL.Model.ScreenTransition.Dimming.self, from: Data(##"{ "material": "x", "color": "#112233" }"##.utf8))
+        XCTAssertNil(d.material, "a material that is not a list is left out")
+        var r = DSL.Model.ScreenTransition.ResolvedModalPresentation(
+            width: .points(300), height: .content, maxHeight: .points(150), align: .center, margin: .zero,
+            corner: nil, shadow: nil, ignoresSafeArea: false, avoidsKeyboard: true)
+        let bounds = CGRect(x: 0, y: 0, width: 402, height: 874)
+        XCTAssertEqual(r.size(in: bounds, safeArea: .zero).height, 150, "unmeasured: the most it may be")
+        r.contentHeight = 96
+        XCTAssertEqual(r.size(in: bounds, safeArea: .zero).height, 96)
+        XCTAssertEqual(r.size(in: bounds, safeArea: .zero).width, 300, "the width is never the content's")
+    }
 }

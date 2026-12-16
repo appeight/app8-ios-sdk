@@ -674,6 +674,8 @@ final class ScreenViewController: BaseViewController {
         attachLargeTitleScrollViewIfNeeded()
         bottomBar?.layoutPass(content: rootContainerView)
         (tabBarController as? TabBarScreenViewController)?.tabScreenDidLayout(self)
+        // A popup sized by its content follows it (transitions.md, "Height from the content").
+        (navigationController?.parent as? ModalViewController)?.transitionManager?.presentationController?.contentMayHaveChanged()
     }
 
     /// The large title collapses as the screen's main scroll view scrolls.

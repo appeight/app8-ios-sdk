@@ -24,6 +24,9 @@ extension DSL.Model.ScreenTransition {
         /// Container height. `.ratio` is valid here (a multiple of the resolved
         /// width); default `.ratio(0.62)`.
         var height: ModalDimension?
+        /// With `height: "content"`: the most the card grows to (points or
+        /// `"NN%"`). Default: the available height. Since 0.7.27.
+        var maxHeight: ModalDimension?
         /// Where the sized box sits in the available area. Default `.center`.
         var align: ModalAlign?
         /// Margins inset from the available area (safe area, unless
@@ -54,7 +57,7 @@ extension DSL.Model.ScreenTransition {
         var lift: Bool?
 
         private enum CodingKeys: String, CodingKey {
-            case width, height, align, margin, corner, shadow, ignoresSafeArea, avoidsKeyboard
+            case width, height, maxHeight, align, margin, corner, shadow, ignoresSafeArea, avoidsKeyboard
             case anchor, edge, spacing, pointer, lift
         }
 
@@ -62,6 +65,7 @@ extension DSL.Model.ScreenTransition {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.width = try c.decodeIfPresent(ModalDimension.self, forKey: .width)
             self.height = try c.decodeIfPresent(ModalDimension.self, forKey: .height)
+            self.maxHeight = (try? c.decodeIfPresent(ModalDimension.self, forKey: .maxHeight)) ?? nil
             self.align = try c.decodeIfPresent(ModalAlign.self, forKey: .align)
             self.margin = try c.decodeIfPresent(ModalInsets.self, forKey: .margin)
             self.corner = try Self.decodeCorner(c, forKey: .corner)
@@ -79,6 +83,7 @@ extension DSL.Model.ScreenTransition {
         init(
             width: ModalDimension? = nil,
             height: ModalDimension? = nil,
+            maxHeight: ModalDimension? = nil,
             align: ModalAlign? = nil,
             margin: ModalInsets? = nil,
             corner: DSL.Model.Style.Corner? = nil,
@@ -93,6 +98,7 @@ extension DSL.Model.ScreenTransition {
         ) {
             self.width = width
             self.height = height
+            self.maxHeight = maxHeight
             self.align = align
             self.margin = margin
             self.corner = corner
@@ -137,6 +143,7 @@ extension DSL.Model.ScreenTransition {
             return ModalPresentation(
                 width: override.width ?? width,
                 height: override.height ?? height,
+                maxHeight: override.maxHeight ?? maxHeight,
                 align: override.align ?? align,
                 margin: override.margin ?? margin,
                 corner: override.corner ?? corner,
@@ -169,6 +176,8 @@ extension DSL.Model.ScreenTransition {
         case ratio(Double)
         /// Fill the available axis.
         case fill
+        /// (Height only) as tall as the presented screen's content (0.7.27).
+        case content
 
         private enum CodingKeys: String, CodingKey { case points, fraction, ratio, fill }
 
@@ -183,6 +192,10 @@ extension DSL.Model.ScreenTransition {
                     let trimmed = string.trimmingCharacters(in: .whitespaces).lowercased()
                     if trimmed == "fill" {
                         self = .fill
+                        return
+                    }
+                    if trimmed == "content" {
+                        self = .content
                         return
                     }
                     if trimmed.hasSuffix("%"), let pct = Double(trimmed.dropLast()) {

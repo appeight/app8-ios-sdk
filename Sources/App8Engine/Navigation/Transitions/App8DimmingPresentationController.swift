@@ -15,7 +15,9 @@ import UIKit
 final class App8DimmingPresentationController: UIPresentationController {
 
     private let dimming: DSL.Model.ScreenTransition.ResolvedDimming?
-    private let presentation: DSL.Model.ScreenTransition.ResolvedModalPresentation?
+    /// `var`: a card sized by its content (`height: "content"`) keeps its
+    /// measured height here.
+    private(set) var presentation: DSL.Model.ScreenTransition.ResolvedModalPresentation?
     private let interactive: DSL.Model.ScreenTransition.InteractiveConfig?
 
     /// Invoked when the backdrop is tapped (only when dimming is present and
@@ -49,7 +51,17 @@ final class App8DimmingPresentationController: UIPresentationController {
 
     private lazy var dimmingView: UIView = {
         let view = UIView()
-        view.backgroundColor = dimming?.color ?? .black
+        view.accessibilityIdentifier = "app8.dimming"
+        if let material = dimming?.material {
+            // A material instead of the colour (0.7.27): fills, gradients, blur.
+            let materialView = MaterialView()
+            materialView.isUserInteractionEnabled = false
+            view.addSubview(materialView)
+            materialView.cMakeEqualToSuperview()
+            materialView.update(material: material)
+        } else {
+            view.backgroundColor = dimming?.color ?? .black
+        }
         view.alpha = 0
         if dimming?.dismissOnTap == true {
             let tap = UITapGestureRecognizer(target: self, action: #selector(handleBackdropTap))
@@ -186,6 +198,7 @@ final class App8DimmingPresentationController: UIPresentationController {
         if presentation?.avoidsKeyboard == true, presentation?.anchorFrame == nil {
             observeKeyboard()
         }
+        measureContentHeight()
 
         guard let dimming else { return }
         let target = CGFloat(dimming.opacity)
@@ -200,6 +213,7 @@ final class App8DimmingPresentationController: UIPresentationController {
 
     override func presentationTransitionDidEnd(_ completed: Bool) {
         super.presentationTransitionDidEnd(completed)
+        if completed { contentMayHaveChanged() }
         guard completed, usesSheetInteraction, let containerView, sheetPan == nil else { return }
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleSheetPan(_:)))
         containerView.addGestureRecognizer(pan)
@@ -232,6 +246,100 @@ final class App8DimmingPresentationController: UIPresentationController {
                 mask.path = path.cgPath
             }
         }
+    }
+
+    // MARK: - Height from the content (transitions.md, "Height from the content")
+
+    /// The view whose constraints give the content's height: the presented
+    /// screen's own view.
+    private var contentRoot: UIView? {
+        if let modal = presentedViewController as? ModalViewController {
+            return modal.topScreenViewController?.view ?? presentedView
+        }
+        return presentedView
+    }
+
+    private var contentMeasureScheduled = false
+    /// Scroll views whose content height is a soft height in the measure.
+    private var scrollHeightConstraints: [(UIScrollView, NSLayoutConstraint, NSKeyValueObservation)] = []
+
+    /// The presented screen laid out again (its content may have changed
+    /// height): measure on the next main-queue turn, once per turn.
+    func contentMayHaveChanged() {
+        guard presentation?.height == .content, !contentMeasureScheduled else { return }
+        contentMeasureScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.contentMeasureScheduled = false
+            self.measureContentHeight(animated: self.presentedViewController.transitionCoordinator == nil)
+        }
+    }
+
+    /// `height: "content"`: the content's height at the card's width, as a
+    /// self-sizing list row is measured (its constraints to the bottom decide;
+    /// a scroll view counts with its content's height). Moves the card to it,
+    /// animated as a sheet changes detent.
+    private func measureContentHeight(animated: Bool = false) {
+        guard var presentation, presentation.height == .content,
+              let containerView, let root = contentRoot else { return }
+        let width = presentation.size(in: containerView.bounds, safeArea: containerView.safeAreaInsets).width
+        guard width > 0 else { return }
+        if abs(root.bounds.width - width) > 0.5 || root.bounds.height == 0 {
+            root.bounds.size = CGSize(width: width, height: max(root.bounds.height, 1))
+        }
+        root.layoutIfNeeded()
+        followScrollContentHeights(in: root)
+        let fitted = root.systemLayoutSizeFitting(
+            CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        ).height
+        let scale = max(containerView.traitCollection.displayScale, 1)
+        let height = (fitted * scale - 0.01).rounded(.up) / scale
+        if let old = presentation.contentHeight, abs(old - height) < 0.5 { return }
+        presentation.contentHeight = height
+        self.presentation = presentation
+        guard animated, presentedView?.window != nil else {
+            containerView.setNeedsLayout()
+            return
+        }
+        UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.layoutPresentedAndShadow()
+            self.presentedView?.layoutIfNeeded()
+        }
+    }
+
+    /// The outermost scroll views of the content get a soft height (above the
+    /// fitting's, below every required constraint) that follows their
+    /// content: the card grows with them up to `maxHeight`, then they scroll.
+    private func followScrollContentHeights(in root: UIView) {
+        var found: [UIScrollView] = []
+        func visit(_ view: UIView) {
+            for sub in view.subviews {
+                if let scroll = sub as? UIScrollView, !(sub is UITextView) { found.append(scroll) } else { visit(sub) }
+            }
+        }
+        visit(root)
+        for scroll in found where !scrollHeightConstraints.contains(where: { $0.0 === scroll }) {
+            let constraint = scroll.heightAnchor.constraint(equalToConstant: Self.contentLength(of: scroll))
+            constraint.priority = UILayoutPriority(500)
+            constraint.identifier = "app8.popupContentHeight"
+            constraint.isActive = true
+            let observation = scroll.observe(\.contentSize, options: [.new]) { [weak self] scroll, _ in
+                MainActor.assumeIsolated {
+                    guard let self, let entry = self.scrollHeightConstraints.first(where: { $0.0 === scroll }) else { return }
+                    let length = Self.contentLength(of: scroll)
+                    guard abs(entry.1.constant - length) > 0.5 else { return }
+                    entry.1.constant = length
+                    self.contentMayHaveChanged()
+                }
+            }
+            scrollHeightConstraints.append((scroll, constraint, observation))
+        }
+    }
+
+    private static func contentLength(of scroll: UIScrollView) -> CGFloat {
+        scroll.contentSize.height + scroll.contentInset.top + scroll.contentInset.bottom
     }
 
     // MARK: - Chrome
