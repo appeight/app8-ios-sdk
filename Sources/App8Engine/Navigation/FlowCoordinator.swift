@@ -196,14 +196,32 @@ final class FlowCoordinator {
         Task { @MainActor in
             await gate?.value
             do {
-                try await handleRequest(request)
+                try await handleRequest(request, afterDismiss: gate != nil)
             } catch {
                 context.logger.critical("Navigation error: \(error.localizedDescription)")
             }
         }
     }
 
-    private func handleRequest(_ request: NavigationRequest) async throws {
+    /// `afterDismiss`: the request waited for a `dismiss` before it in the same
+    /// action list. A modal under the one that closed did not see it (it was
+    /// covered then), so its push or pop is carried out here.
+    private func handleRequest(_ request: NavigationRequest, afterDismiss: Bool = false) async throws {
+        if afterDismiss, let modal = currentFlowViewController?.presentedModal {
+            switch request.type {
+            case .push(let screenId, let params):
+                try await modal.pushScreen(id: screenId, params: params, transition: request.transition, animated: true)
+                return
+            case .pop:
+                if modal.stackDepth > 1 { modal.popScreen(animated: true) }
+                return
+            case .popToRoot:
+                modal.popToRoot()
+                return
+            default:
+                break
+            }
+        }
         switch request.type {
         case .push(let screenId, let params):
             // When a modal is presented, the modal handles push/pop itself.

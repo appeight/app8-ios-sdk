@@ -124,8 +124,10 @@ final class ModalViewController: UIViewController {
 
         guard !isHandlingRequest else { return }
 
-        // Only handle requests while this modal is presented.
+        // Only handle requests while this modal is presented, and only the
+        // modal on top: one that presents another modal leaves them to it.
         guard isBeingPresented || presentingViewController != nil else { return }
+        guard presentedViewController == nil || presentedViewController?.isBeingDismissed == true else { return }
 
         // The flow coordinator dismisses modals (and holds later requests until
         // the dismissal is done). From here on this modal is leaving: requests
@@ -207,6 +209,10 @@ final class ModalViewController: UIViewController {
 
     func popScreen(animated: Bool = true) {
         navController.popViewController(animated: animated)
+    }
+
+    func popToRoot() {
+        if navController.viewControllers.count > 1 { navController.popToRootViewController(animated: true) }
     }
 
     func dismissModal(animated: Bool = true) {

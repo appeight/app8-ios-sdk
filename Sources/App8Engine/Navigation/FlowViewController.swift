@@ -191,7 +191,23 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
 
     // MARK: - Modal Presentation
 
-    private(set) var presentedModal: ModalViewController?
+    /// The modals presented over the flow, bottom first: a sheet, popup or
+    /// full-screen modal may be presented from any modal (navigation.md,
+    /// Modal over a modal). `dismiss` closes the top one; routes close all.
+    private(set) var modals: [ModalViewController] = []
+
+    /// The modal on top, if any.
+    var presentedModal: ModalViewController? { modals.last }
+
+    /// Forgets `modal` and every modal above it (they went with it).
+    private func dropModal(_ modal: ModalViewController) {
+        guard let i = modals.firstIndex(where: { $0 === modal }) else { return }
+        modals.removeSubrange(i...)
+        NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)
+    }
+
+    /// Where the next modal is presented from: the top modal, else the flow.
+    private var modalPresenter: UIViewController { modals.last ?? self }
 
     func presentModal(
         screenId: String,
@@ -249,9 +265,9 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
             modalVC.transitionManager = manager   // strong retention (delegate is weak)
             manager.requestDismiss = { [weak modalVC] in modalVC?.dismiss(animated: true) }
             manager.liftSnapshot = liftedAnchor
-            manager.onDismissCompleted = { [weak self] in
-                self?.presentedModal = nil
-                NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)
+            manager.onDismissCompleted = { [weak self, weak modalVC] in
+                guard let self, let modalVC else { return }
+                self.dropModal(modalVC)
             }
             if let presentation = transition.presentation, presentation.lift, let anchor = presentation.anchor,
                let frame = presentation.anchorFrame {
@@ -301,16 +317,22 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
             modalVC.overrideUserInterfaceStyle = style
         }
 
-        presentedModal = modalVC
+        let presenterVC = modalPresenter
+        // A presentation still in flight (one modal opened right after another):
+        // UIKit refuses to present from a controller that is being presented.
+        let deadline = Date().addingTimeInterval(2)
+        while (presenterVC.isBeingPresented || presenterVC.presentedViewController?.isBeingDismissed == true), Date() < deadline {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        modals.append(modalVC)
         modalVC.onDidDismiss = { [weak self, weak modalVC] in
             // Covers dismissals that bypass `dismissModal` (e.g. the zoom
             // transition's interactive dismiss).
-            guard let self, self.presentedModal === modalVC else { return }
-            self.presentedModal = nil
-            NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)
+            guard let self, let modalVC else { return }
+            self.dropModal(modalVC)
         }
         modalVC.presentationController?.delegate = self
-        present(modalVC, animated: animated)
+        presenterVC.present(modalVC, animated: animated)
     }
 
     // MARK: - Routes (routes.md, What a route does)
@@ -383,7 +405,7 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
         let opensScreen = !plan.pushes.isEmpty || plan.present != nil
         let closesModalLast = presentedModal != nil && !opensScreen
         if presentedModal != nil, opensScreen {
-            await dismissModalAndWait(animated: false)
+            await dismissAllModalsAndWait(animated: false)
         }
 
         // Steps under a modal that closes last are not seen: no animation.
@@ -440,7 +462,7 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
         }
 
         if closesModalLast {
-            await dismissModalAndWait(animated: animated)
+            await dismissAllModalsAndWait(animated: animated)
         }
 
         if let present = plan.present {
@@ -461,17 +483,28 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
 
     /// Called when a modal is dismissed via swipe-down gesture.
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        presentedModal = nil
-        NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)
+        if let modal = presentationController.presentedViewController as? ModalViewController {
+            dropModal(modal)
+        } else {
+            modals.removeAll()
+            NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)
+        }
     }
 
+    /// Closes the top modal.
     func dismissModal(animated: Bool = true) {
-        if presentedModal != nil {
-            dismiss(animated: animated) { [weak self] in
-                self?.presentedModal = nil
-                NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)
-            }
+        guard let top = modals.last else { return }
+        (top.presentingViewController ?? self).dismiss(animated: animated) { [weak self, weak top] in
+            guard let self, let top else { return }
+            self.dropModal(top)
         }
+    }
+
+    /// Closes every modal (a route): one dismissal from the flow takes the
+    /// whole chain, only the top one animates.
+    func dismissAllModalsAndWait(animated: Bool = true) async {
+        guard let bottom = modals.first else { return }
+        await dismissAndWait(bottom, animated: animated)
     }
 
     /// Dismisses the presented modal and returns once it is gone (immediately
@@ -480,26 +513,32 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
     /// completion. Time limits keep a stuck transition from holding up
     /// navigation forever.
     func dismissModalAndWait(animated: Bool = true) async {
-        guard presentedModal != nil, let presented = presentedViewController else {
-            presentedModal = nil
+        guard let top = modals.last else { return }
+        await dismissAndWait(top, animated: animated)
+    }
+
+    /// Dismisses `modal` (and what it presents) and returns once it is gone.
+    private func dismissAndWait(_ modal: ModalViewController, animated: Bool) async {
+        guard let presenter = modal.presentingViewController, presenter.presentedViewController != nil else {
+            dropModal(modal)
             return
         }
+        let presented = modal
         let step: UInt64 = 20_000_000
         var deadline = Date().addingTimeInterval(2)
         while presented.isBeingPresented, Date() < deadline {
             try? await Task.sleep(nanoseconds: step)
         }
         var completed = false
-        dismiss(animated: animated) { completed = true }
+        presenter.dismiss(animated: animated) { completed = true }
         deadline = Date().addingTimeInterval(2)
-        while !completed, presentedViewController === presented, Date() < deadline {
+        while !completed, presenter.presentedViewController === presented, Date() < deadline {
             try? await Task.sleep(nanoseconds: step)
         }
-        if !completed, presentedViewController === presented {
+        if !completed, presenter.presentedViewController === presented {
             context.logger.warning("dismiss: the modal did not finish dismissing; continuing")
         }
-        presentedModal = nil
-        NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)
+        dropModal(modal)
     }
 
     /// Map a declarative `SheetDetent` to a UIKit sheet detent. `fixed`/`fraction`
