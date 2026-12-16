@@ -17,6 +17,8 @@ final class App8InteractiveTransitionDriver: UIPercentDrivenInteractiveTransitio
     private let edge: DSL.Model.ScreenTransition.Edge
     private let threshold: CGFloat
     private let velocityThreshold: CGFloat
+    /// `interactive.settle`: the time and curve of the rest of the way after release.
+    let settle: DSL.Model.ScreenTransition.Settle?
 
     /// Kicks off the dismissal/pop synchronously when the gesture begins, so the
     /// transition is live for subsequent `update(_:)` calls.
@@ -33,6 +35,7 @@ final class App8InteractiveTransitionDriver: UIPercentDrivenInteractiveTransitio
         self.edge = config.edge ?? edge
         self.threshold = CGFloat(config.threshold)
         self.velocityThreshold = CGFloat(config.velocity)
+        self.settle = config.settle
         self.begin = begin
         super.init()
     }
@@ -177,11 +180,11 @@ final class App8InteractiveTransitionDriver: UIPercentDrivenInteractiveTransitio
             if committed {
                 isInteracting = false
                 committed = false
-                completionSpeed = 1   // settle from where the finger left off
                 let p = min(max(drag(), 0) / dimension, 1)
                 let v = isFreeDrag ? hypot(gesture.velocity(in: view).x, max(0, gesture.velocity(in: view).y))
                                    : velocityAlongEdge(of: gesture, in: view)
                 let finishing = p >= threshold || v >= velocityThreshold
+                prepareSettle(finishing: finishing)
                 releaseCard(cancelled: !finishing)
                 if finishing { finish() } else { cancel(); afterCancel() }
             } else {
@@ -192,6 +195,7 @@ final class App8InteractiveTransitionDriver: UIPercentDrivenInteractiveTransitio
             if committed {
                 isInteracting = false
                 committed = false
+                prepareSettle(finishing: false)
                 releaseCard(cancelled: true)
                 cancel()
                 afterCancel()
@@ -201,6 +205,21 @@ final class App8InteractiveTransitionDriver: UIPercentDrivenInteractiveTransitio
 
         default:
             break
+        }
+    }
+
+    /// Sets the speed and curve of the rest of the transition after the finger
+    /// lifts. Without `settle`: the rest of the animation's own time from where
+    /// the finger left off, on the animator's curve. With it: the settle's
+    /// duration, whatever is left, on its curve (transitions.md, Settle).
+    func prepareSettle(finishing: Bool) {
+        let speed = DSL.Model.ScreenTransition.Settle.completionSpeed(
+            settle: settle, progress: Double(percentComplete), finishing: finishing, animationDuration: Double(duration)
+        )
+        completionSpeed = CGFloat(speed)
+        if let settle {
+            completionCurve = settle.curve.uiAnimationCurve
+            timingCurve = settle.timingParameters
         }
     }
 

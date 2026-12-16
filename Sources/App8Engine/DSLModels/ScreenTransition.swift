@@ -369,22 +369,80 @@ extension DSL.Model {
             var threshold: Double
             /// Gesture velocity (points/sec) that completes regardless of progress.
             var velocity: Double
+            /// How a finger-driven pop or dismiss settles after release (and
+            /// how a cancelled one returns). Nil: ease-in-out over the rest of
+            /// the animation (transitions.md, Settle). Since 0.7.27.
+            var settle: Settle?
 
-            init(enabled: Bool, edge: Edge?, threshold: Double, velocity: Double) {
+            init(enabled: Bool, edge: Edge?, threshold: Double, velocity: Double, settle: Settle? = nil) {
                 self.enabled = enabled
                 self.edge = edge
                 self.threshold = threshold
                 self.velocity = velocity
+                self.settle = settle
             }
 
-            private enum CodingKeys: String, CodingKey { case enabled, edge, threshold, velocity }
+            private enum CodingKeys: String, CodingKey { case enabled, edge, threshold, velocity, settle }
+
+            init(from decoder: any Decoder) throws {
+                // `interactive: true` is the same as `{ "enabled": true }`.
+                if let flag = try? decoder.singleValueContainer().decode(Bool.self) {
+                    self.init(enabled: flag, edge: nil, threshold: 0.3, velocity: 800)
+                    return
+                }
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                self.init(
+                    enabled: (try c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true,
+                    edge: try c.decodeIfPresent(Edge.self, forKey: .edge),
+                    threshold: (try c.decodeIfPresent(Double.self, forKey: .threshold)) ?? 0.3,
+                    velocity: (try c.decodeIfPresent(Double.self, forKey: .velocity)) ?? 800,
+                    settle: (try? c.decodeIfPresent(Settle.self, forKey: .settle)) ?? nil
+                )
+            }
+        }
+
+        /// `interactive.settle`: a fixed time for the rest of the way and a curve.
+        struct Settle: Decodable, Sendable, Equatable {
+            /// Seconds for whatever is left; nil keeps the rest of the animation's duration.
+            var duration: Double?
+            /// Named curve or cubic bézier; never a spring (a settle has a fixed time).
+            var curve: DSL.Model.Animation.NamedCurve
+            var cubicBezier: [Double]?
+
+            init(duration: Double?, curve: DSL.Model.Animation.NamedCurve = .easeInOut, cubicBezier: [Double]? = nil) {
+                self.duration = duration
+                self.curve = curve
+                self.cubicBezier = cubicBezier
+            }
+
+            private enum CodingKeys: String, CodingKey { case duration, curve, cubicBezier }
 
             init(from decoder: any Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
-                self.enabled = (try c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
-                self.edge = try c.decodeIfPresent(Edge.self, forKey: .edge)
-                self.threshold = (try c.decodeIfPresent(Double.self, forKey: .threshold)) ?? 0.3
-                self.velocity = (try c.decodeIfPresent(Double.self, forKey: .velocity)) ?? 800
+                let raw = try? c.decodeIfPresent(Double.self, forKey: .duration)
+                self.duration = raw.flatMap { $0.isFinite && $0 > 0 ? min($0, 10) : nil }
+                self.curve = (try? c.decodeIfPresent(DSL.Model.Animation.NamedCurve.self, forKey: .curve)) ?? .easeInOut
+                let bezier = try? c.decodeIfPresent([Double].self, forKey: .cubicBezier)
+                self.cubicBezier = (bezier?.count == 4 && bezier!.allSatisfy(\.isFinite)) ? bezier : nil
+            }
+
+            /// The UIKit timing curve of the settle.
+            var timingParameters: UICubicTimingParameters {
+                if let b = cubicBezier {
+                    return UICubicTimingParameters(controlPoint1: CGPoint(x: b[0], y: b[1]), controlPoint2: CGPoint(x: b[2], y: b[3]))
+                }
+                return UICubicTimingParameters(animationCurve: curve.uiAnimationCurve)
+            }
+
+            /// `completionSpeed` that makes the rest of a percent-driven
+            /// transition of `duration` seconds take the settle's time, from
+            /// `progress` toward the end (`finishing`) or back to the start.
+            /// 1 (the rest of the animation's own time) without a duration.
+            static func completionSpeed(settle: Settle?, progress: Double, finishing: Bool, animationDuration: Double) -> Double {
+                guard let target = settle?.duration, animationDuration > 0 else { return 1 }
+                let p = min(max(progress, 0), 1)
+                let left = (finishing ? 1 - p : p) * animationDuration
+                return max(left / target, 0.001)
             }
         }
 

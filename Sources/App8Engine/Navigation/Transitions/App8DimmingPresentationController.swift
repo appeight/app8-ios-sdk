@@ -313,9 +313,18 @@ final class App8DimmingPresentationController: UIPresentationController {
         return (1 - 1 / (abs(distance) * 0.55 / d + 1)) * d
     }
 
+    /// A sheet's release: 0.3 s (back) or 0.25 s (off) ease-in-out, or the
+    /// transition's `interactive.settle` (transitions.md, Settle).
+    private func settleAnimator(defaultDuration: TimeInterval, animations: @escaping () -> Void) -> UIViewPropertyAnimator {
+        let settle = interactive?.settle
+        let timing = settle?.timingParameters ?? UICubicTimingParameters(animationCurve: .easeInOut)
+        let animator = UIViewPropertyAnimator(duration: settle?.duration ?? defaultDuration, timingParameters: timing)
+        animator.addAnimations(animations)
+        return animator
+    }
+
     private func animateSheetSettle() {
-        UIView.animate(withDuration: 0.3, delay: 0,
-                       options: [.curveEaseInOut, .beginFromCurrentState]) { [weak self] in
+        let animator = settleAnimator(defaultDuration: 0.3) { [weak self] in
             guard let self else { return }
             presentedView?.frame = sheetRestingFrame
             // The sheet's content is pinned with Auto Layout, so changing the
@@ -325,9 +334,11 @@ final class App8DimmingPresentationController: UIPresentationController {
             // hierarchy resizes together.
             presentedView?.layoutIfNeeded()
             syncShadow(to: sheetRestingFrame)
-        } completion: { [weak self] _ in
+        }
+        animator.addCompletion { [weak self] _ in
             self?.isInteractingSheet = false
         }
+        animator.startAnimation()
     }
 
     private func animateSheetDismiss(align: DSL.Model.ScreenTransition.ModalAlign) {
@@ -335,16 +346,17 @@ final class App8DimmingPresentationController: UIPresentationController {
         let rest = sheetRestingFrame
         let offY = (align == .top) ? -rest.height : containerView.bounds.maxY
         let target = CGRect(x: rest.minX, y: offY, width: rest.width, height: rest.height)
-        UIView.animate(withDuration: 0.25, delay: 0,
-                       options: [.curveEaseInOut, .beginFromCurrentState]) { [weak self] in
+        let animator = settleAnimator(defaultDuration: 0.25) { [weak self] in
             card.frame = target
             self?.dimmingView.alpha = 0
             self?.syncShadow(to: target)
-        } completion: { [weak self] _ in
+        }
+        animator.addCompletion { [weak self] _ in
             guard let self else { return }
             presentedViewController.dismiss(animated: false)
             onInteractiveDismiss?()
         }
+        animator.startAnimation()
     }
 
     // MARK: - Actions
