@@ -56,6 +56,14 @@ final class OperationTests: XCTestCase {
         }
     }
 
+    /// Three pages of two items, `p<page>-<n>`.
+    private static let threePages: (URLRequest) -> (Int, [String: String], Data) = { _ in
+        let cursor = OperationTests.body(URLRequest(url: URL(string: "https://x")!))["cursor"] as? String
+        let page = cursor.map { Int($0.dropFirst()) ?? 0 } ?? 0
+        let next = page < 2 ? #""c\#(page + 1)""# : "null"
+        return (200, [:], Data(#"{"items":[{"id":"p\#(page)-0","muted":false},{"id":"p\#(page)-1","muted":false}],"cursor":\#(next)}"#.utf8))
+    }
+
     nonisolated private static func body(_ request: URLRequest) -> [String: Any] {
         let data = StubURLProtocol.sentBodies.last.flatMap { $0 } ?? Data()
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
@@ -114,6 +122,41 @@ final class OperationTests: XCTestCase {
         XCTAssertEqual(sent["limit"] as? Int, 2)
         XCTAssertEqual(sent["page"] as? Int, 0)
         XCTAssertTrue(sent["cursor"] is NSNull, "a first page has no cursor, not the expression's text")
+    }
+
+    /// operations.md, "Pages": three pages in order, a change of an item on page 2 shows in the
+    /// page and in `data`, a refresh starts again with one page.
+    func testPagesComeInOrderFollowItemChangesAndARefreshStartsWithOne() throws {
+        StubURLProtocol.handler = Self.threePages
+        try render()
+        XCTAssertEqual((query["pages"] as? [Any])?.count, 0, "no pages before the first answer")
+        defer { StubURLProtocol.handler = Self.pages }
+        waitFor("loaded") { status == "loaded" }
+        try run(#"{ "type": "loadMore", "variableName": "members" }"#)
+        waitFor("page 2") { (query["pages"] as? [Any])?.count == 2 }
+        try run(#"{ "type": "loadMore", "variableName": "members" }"#)
+        waitFor("page 3") { (query["pages"] as? [Any])?.count == 3 }
+        func pages() -> [[String: Any]] { query["pages"] as? [[String: Any]] ?? [] }
+        func pageIds() -> [[String]] { pages().map { ($0["items"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String } } }
+        XCTAssertEqual(pageIds(), [["p0-0", "p0-1"], ["p1-0", "p1-1"], ["p2-0", "p2-1"]])
+        XCTAssertEqual(pages().map { $0["index"] as? Int }, [0, 1, 2])
+        XCTAssertEqual(pages().map { $0["isLast"] as? Bool }, [false, false, true])
+        XCTAssertEqual(ids(), ["p0-0", "p0-1", "p1-0", "p1-1", "p2-0", "p2-1"], "data joins the pages")
+
+        try run(#"{ "type": "patchArrayItem", "variableName": "members", "matchBy": "id", "value": "p1-1", "set": { "muted": true } }"#)
+        let page2 = try XCTUnwrap(pages().dropFirst().first?["items"] as? [[String: Any]])
+        XCTAssertEqual(page2.last?["muted"] as? Bool, true, "the change shows on its page")
+        let data = try XCTUnwrap(query["data"] as? [[String: Any]])
+        XCTAssertEqual(data.first { $0["id"] as? String == "p1-1" }?["muted"] as? Bool, true, "and in data")
+        try run(#"{ "type": "removeArrayItem", "variableName": "members", "matchBy": "id", "value": "p1-0" }"#)
+        try run(#"{ "type": "appendToArray", "variableName": "members", "value": { "id": "local", "muted": false } }"#)
+        XCTAssertEqual(pageIds(), [["p0-0", "p0-1"], ["p1-1"], ["p2-0", "p2-1", "local"]])
+
+        try run(#"{ "type": "reloadQuery", "variableName": "members" }"#)
+        waitFor("refreshed") { pages().count == 1 && query["isRefreshing"] as? Bool == false }
+        XCTAssertEqual(pageIds(), [["p0-0", "p0-1"]])
+        XCTAssertEqual(pages().first?["isLast"] as? Bool, false)
+        XCTAssertEqual(ids(), ["p0-0", "p0-1"])
     }
 
     func testLoadMoreAppendsOnceAndSkipsRepeatedItems() throws {

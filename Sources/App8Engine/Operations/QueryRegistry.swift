@@ -10,6 +10,38 @@ enum QueryValue {
          "isLoadingMore": loadingMore, "hasMore": hasMore, "error": error]
     }
 
+    /// One page of a paged query (operations.md, "Pages").
+    static func page(_ items: Any, index: Int, isLast: Bool) -> [String: Any] {
+        ["items": items, "index": index, "isLast": isLast]
+    }
+
+    /// `pages` after the joined `data` changed to `data` (an array action): every item stays on
+    /// the page it came with, found by its `key` field, or as the same value when it has none;
+    /// an item that is new goes on the page of the item before it (the first page at the start).
+    static func repage(_ pages: [[String: Any]], data: [Any], key: String = "id") -> [[String: Any]] {
+        guard !pages.isEmpty else { return pages }
+        func id(_ item: Any) -> AnyHashable? { (item as? [String: Any])?[key] as? AnyHashable }
+        var home: [AnyHashable: Int] = [:]
+        var plain: [(NSObject, Int)] = []
+        for (i, page) in pages.enumerated() {
+            for item in page["items"] as? [Any] ?? [] {
+                if let id = id(item) { if home[id] == nil { home[id] = i } } else if let object = item as? NSObject { plain.append((object, i)) }
+            }
+        }
+        var buckets = Array(repeating: [Any](), count: pages.count)
+        var last = 0
+        for item in data {
+            if let id = id(item) {
+                if let page = home[id] { last = page }
+            } else if let object = item as? NSObject, let at = plain.firstIndex(where: { $0.0.isEqual(object) }) {
+                last = plain[at].1
+                plain.remove(at: at)
+            }
+            buckets[last].append(item)
+        }
+        return pages.enumerated().map { i, page in page.merging(["items": buckets[i]]) { $1 } }
+    }
+
     static func isQuery(_ value: Any?) -> Bool {
         guard let dict = value as? [String: Any] else { return false }
         return dict["isLoadingMore"] != nil && dict["hasMore"] != nil && dict["status"] != nil
@@ -63,6 +95,16 @@ final class Query {
 
     private var current: [String: Any] { store?.getValue(name: name) as? [String: Any] ?? QueryValue.idle }
 
+    /// A paged operation's query also has `pages` (operations.md, "Pages").
+    private var isPaged: Bool { runner.operations[definition.operation]?.paging != nil && !runner.isLive(definition.operation) }
+
+    /// A whole new value, with `pages` (empty when there is no data) for a paged operation.
+    private func write(_ value: [String: Any], pages: [[String: Any]] = []) {
+        var value = value
+        if isPaged { value["pages"] = pages }
+        try? store?.setValue(name: name, value: value)
+    }
+
     private func update(_ fields: [String: Any]) {
         guard let store else { return }
         try? store.setValue(name: name, value: current.merging(fields) { $1 })
@@ -81,9 +123,9 @@ final class Query {
         loadingMore = false
         next = nil; pageIndex = 0
         if definition.isManual {
-            try? store?.setValue(name: name, value: QueryValue.idle)
+            write(QueryValue.idle)
         } else {
-            try? store?.setValue(name: name, value: QueryValue.make(status: "loading"))
+            write(QueryValue.make(status: "loading"))
             waitingForSession = true
             if App8Session.isOpen { sessionStarted() }
         }
@@ -113,7 +155,7 @@ final class Query {
             update(["isRefreshing": true, "isLoadingMore": false])
         } else {
             next = nil; pageIndex = 0
-            try? store?.setValue(name: name, value: QueryValue.make(status: "loading"))
+            write(QueryValue.make(status: "loading"))
         }
         let params = self.params, session = App8Session.generation
         Task { @MainActor [weak self, runner, definition] in
@@ -121,11 +163,13 @@ final class Query {
             guard let self, self.generation == mine, App8Session.generation == session else { return }
             if answer.response.isSuccess {
                 self.next = answer.next; self.pageIndex = 0
-                try? self.store?.setValue(name: self.name, value: QueryValue.make(data: self.unique(answer.result, after: []), status: "loaded", hasMore: answer.next != nil))
+                let items = self.unique(answer.result, after: [])
+                self.write(QueryValue.make(data: items, status: "loaded", hasMore: answer.next != nil),
+                           pages: [QueryValue.page(items, index: 0, isLast: answer.next == nil)])
             } else if hasData {
                 self.update(["isRefreshing": false, "error": Self.error(answer)])
             } else {
-                try? self.store?.setValue(name: self.name, value: QueryValue.make(status: "failed", error: Self.error(answer)))
+                self.write(QueryValue.make(status: "failed", error: Self.error(answer)))
             }
             self.finished.send()
         }
@@ -169,7 +213,12 @@ final class Query {
             self.next = answer.next; self.pageIndex += 1
             let shown = self.current["data"] as? [Any] ?? []
             let added = self.unique(answer.result, after: shown) as? [Any] ?? []
-            self.update(["data": shown + added, "isLoadingMore": false, "hasMore": answer.next != nil, "error": NSNull()])
+            var fields: [String: Any] = ["data": shown + added, "isLoadingMore": false, "hasMore": answer.next != nil, "error": NSNull()]
+            if self.isPaged {
+                let pages = self.current["pages"] as? [[String: Any]] ?? []
+                fields["pages"] = pages + [QueryValue.page(added, index: self.pageIndex, isLast: answer.next == nil)]
+            }
+            self.update(fields)
         }
         return true
     }
