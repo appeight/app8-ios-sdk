@@ -109,7 +109,7 @@ enum PopupAnchor {
 
     /// The topmost visible view of component `id` under `root`, when on screen.
     static func componentView(_ id: String, in root: UIView) -> UIView? {
-        guard let window = root.window else { return nil }
+        guard let window = root.window ?? (root as? UIWindow) else { return nil }
         var found: UIView?
         func visit(_ view: UIView) {
             guard !view.isHidden, view.alpha > 0.01 else { return }
