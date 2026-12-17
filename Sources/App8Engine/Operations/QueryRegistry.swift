@@ -68,6 +68,7 @@ final class Query {
     }
 
     private func load(keepingData: Bool) {
+        if runner.isLive(definition.operation) { return subscribe(keepingData: keepingData) }
         generation += 1
         let mine = generation
         loadingMore = false
@@ -94,11 +95,33 @@ final class Query {
         }
     }
 
+    /// A live operation (operations.md, "Live sources"): every value replaces `data`. The
+    /// subscription before is cancelled; it also ends with the store and the session.
+    private func subscribe(keepingData: Bool) {
+        generation += 1
+        let mine = generation
+        let hasData = keepingData && !(current["data"] is NSNull) && current["data"] != nil
+        if hasData { update(["isRefreshing": true]) } else { try? store?.setValue(name: name, value: QueryValue.make(status: "loading")) }
+        let task = runner.subscribe(definition.operation, params: params) { [weak self] answer in
+            guard let self, self.generation == mine else { return }
+            let had = !(self.current["data"] is NSNull) && self.current["data"] != nil
+            if answer.response.isSuccess {
+                try? self.store?.setValue(name: self.name, value: QueryValue.make(data: self.unique(answer.result, after: []), status: "loaded"))
+            } else if had {
+                self.update(["isRefreshing": false, "error": Self.error(answer)])
+            } else {
+                try? self.store?.setValue(name: self.name, value: QueryValue.make(status: "failed", error: Self.error(answer)))
+            }
+            self.finished.send()
+        }
+        if let task, let store { LiveSubscriptionEnd.tie(task, to: store, name: name) }
+    }
+
     /// False when there is nothing to load now.
     @discardableResult
     func loadMore() -> Bool {
         let now = current
-        guard let cursor = next, !loadingMore, now["status"] as? String == "loaded", now["isRefreshing"] as? Bool != true else { return false }
+        guard !runner.isLive(definition.operation), let cursor = next, !loadingMore, now["status"] as? String == "loaded", now["isRefreshing"] as? Bool != true else { return false }
         loadingMore = true
         let mine = generation, params = self.params
         update(["isLoadingMore": true])
