@@ -346,6 +346,25 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
     var componentService: ComponentService? { service }
 
     /// Context-menu item / preview-tap actions, in this component's scope.
+    /// The view an action sheet points at: the component named by `anchor`
+    /// (an expression is resolved), else the component that ran the action.
+    /// Nil when neither is on screen (the sheet then comes from the bottom).
+    func actionSheetSource(_ anchor: String?, context: VariableContext, in root: UIView? = nil) -> UIView? {
+        guard let window = root ?? (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.keyWindow else { return nil }
+        let named = anchor.map { $0.contains("{{") ? ((try? propertyResolver.resolveToString($0, context: context)) ?? $0) : $0 }
+        if let named, !named.isEmpty { return PopupAnchor.componentView(named, in: window) }
+        var own: UIView?
+        var byId: UIView?
+        func visit(_ view: UIView) {
+            guard own == nil, !view.isHidden, view.alpha > 0.01 else { return }
+            if let host = view as? ContextMenuHost, host.contextMenuViewModel === self { own = view; return }
+            if byId == nil, view.accessibilityIdentifier == componentPath.split(separator: ".").last.map(String.init), view.bounds.width > 0 { byId = view }
+            view.subviews.forEach(visit)
+        }
+        visit(window)
+        return own ?? byId
+    }
+
     func executeContextMenuActions(_ actions: [DSL.Model.Action]) {
         for action in actions { executeAction(action) }
     }
@@ -1317,7 +1336,14 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
             let title = action.alertTitle.map { AlertButtons.text($0, ctx) { [weak self] raw, scope in self?.resolveProperty(raw, context: scope) ?? raw } }
             let message = action.alertMessage.map { AlertButtons.text($0, ctx) { [weak self] raw, scope in self?.resolveProperty(raw, context: scope) ?? raw } }
-            let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+            // `style: "actionSheet"` (actions.md, Action sheet): iOS 26 draws it as a
+            // popover pointing at its anchor (the component that ran the action by default).
+            let asSheet = action.style?.value == "actionSheet"
+            let alert = UIAlertController(title: title, message: message, preferredStyle: asSheet ? .actionSheet : .alert)
+            if asSheet, let pop = alert.popoverPresentationController, let source = actionSheetSource(action.anchor?.component, context: ctx) {
+                pop.sourceView = source
+                pop.sourceRect = source.bounds
+            }
 
             let buttons = AlertButtons.make(action.alertActions?.items ?? [], context: ctx) { [weak self] raw, scope in
                 self?.resolveProperty(raw, context: scope) ?? raw
@@ -1336,7 +1362,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                 })
             }
             if buttons.isEmpty {
-                alert.addAction(UIAlertAction(title: "OK", style: .default))
+                alert.addAction(UIAlertAction(title: asSheet ? "Cancel" : "OK", style: asSheet ? .cancel : .default))
             }
 
             if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,

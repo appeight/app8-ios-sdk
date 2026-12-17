@@ -1227,11 +1227,11 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             offset = shift + Self.scrollToItemOffset(
                 start: itemFrame.minX, end: itemFrame.maxX,
                 current: scroller.contentOffset.x - shift, view: collectionView.bounds.width, before: left, after: right,
-                lowest: lowest, highest: highest, position: spec.position, extra: extra, clamp: spec.clamp)
+                // UIKit's section scroller keeps its offset within its content: `clamp: false` has no effect here.
+                lowest: lowest, highest: highest, position: spec.position, extra: extra, clamp: true)
         }
         scrollItemPending = nil
         scrollItemPlaced = true
-        if scroller !== collectionView { OrthogonalOverscroll.hold(scroller, at: offset) }
         let target = horizontal ? CGPoint(x: offset, y: scroller.contentOffset.y) : CGPoint(x: scroller.contentOffset.x, y: offset)
         guard abs(horizontal ? target.x - scroller.contentOffset.x : target.y - scroller.contentOffset.y) > 0.25 else { return }
         if pending.animated, scroller !== collectionView {
@@ -3050,10 +3050,6 @@ final class App8CollectionView: UICollectionView {
             if !delaysContentTouches {
                 for case let embedded as UIScrollView in subviews where embedded.delaysContentTouches { embedded.delaysContentTouches = false }
             }
-            // A rail held past its range (scrollToItem clamp false): UIKit's layout reset it.
-            if OrthogonalOverscroll.holding {
-                for case let embedded as UIScrollView in subviews { OrthogonalOverscroll.reapply(embedded) }
-            }
             if bounds.size != lastLayoutSize {
                 lastLayoutSize = bounds.size
                 if bounds.width > 0, bounds.height > 0, let onSizeChange {
@@ -3356,59 +3352,5 @@ extension CCollectionView: UIGestureRecognizerDelegate {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
         return target
-    }
-}
-
-/// `scrollToItem` `clamp: false` on a horizontal section: UIKit's own scroll
-/// view of the section keeps its offset within its content (and sets its
-/// insets on each layout), so the room is made with its content inset, set
-/// again after each layout of the collection, and given back when a finger
-/// takes it (it then bounces back, as a plain scroll view does).
-@MainActor
-enum OrthogonalOverscroll {
-    private struct Hold { weak var scroller: UIScrollView?; var base: UIEdgeInsets; var inset: UIEdgeInsets; var x: CGFloat }
-    private static var holds: [ObjectIdentifier: Hold] = [:]
-    private static var watched: Set<ObjectIdentifier> = []
-    static var holding: Bool { !holds.isEmpty }
-
-    static func hold(_ scroller: UIScrollView, at x: CGFloat) {
-        let key = ObjectIdentifier(scroller)
-        holds = holds.filter { $0.value.scroller != nil }
-        let base = holds[key]?.base ?? scroller.contentInset
-        let low = -base.left, high = scroller.contentSize.width + base.right - scroller.bounds.width
-        guard x < low - 0.25 || x > max(low, high) + 0.25 else {
-            release(scroller)
-            return
-        }
-        var inset = base
-        if x < low { inset.left = -x }
-        if x > high { inset.right = base.right + (x - max(low, high)) }
-        holds[key] = Hold(scroller: scroller, base: base, inset: inset, x: x)
-        scroller.contentInset = inset
-        if !watched.contains(key) {
-            watched.insert(key)
-            scroller.panGestureRecognizer.addTarget(Releaser.shared, action: #selector(Releaser.pan(_:)))
-        }
-    }
-
-    static func reapply(_ scroller: UIScrollView) {
-        guard let hold = holds[ObjectIdentifier(scroller)], hold.scroller === scroller, !scroller.isTracking else { return }
-        if scroller.contentInset != hold.inset { scroller.contentInset = hold.inset }
-        if abs(scroller.contentOffset.x - hold.x) > 0.25, !scroller.isDecelerating {
-            scroller.contentOffset = CGPoint(x: hold.x, y: scroller.contentOffset.y)
-        }
-    }
-
-    static func release(_ scroller: UIScrollView) {
-        guard let hold = holds.removeValue(forKey: ObjectIdentifier(scroller)) else { return }
-        scroller.contentInset = hold.base
-    }
-
-    @MainActor final class Releaser: NSObject {
-        static let shared = Releaser()
-        @objc func pan(_ g: UIPanGestureRecognizer) {
-            guard g.state == .began, let scroller = g.view as? UIScrollView else { return }
-            OrthogonalOverscroll.release(scroller)
-        }
     }
 }

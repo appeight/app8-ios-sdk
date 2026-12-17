@@ -21,9 +21,12 @@ extension DSL.Model {
         let onPreviewTap: [Action]
         /// Bool or expression. Default true.
         let isEnabled: String?
+        /// `"tap"` (0.7.27): a tap opens the items as the system's button menu,
+        /// with no preview; `"longPress"` (default) the context menu.
+        let opensOnTap: Bool
 
         private enum CodingKeys: String, CodingKey {
-            case preview, items, onPreviewTap, isEnabled
+            case preview, items, onPreviewTap, isEnabled, trigger
         }
 
         init(from decoder: any Decoder) throws {
@@ -41,6 +44,7 @@ extension DSL.Model {
             items = (try c.decodeIfPresent(SafeArrayDecodable<Item>.self, forKey: .items))?.wrappedValue ?? []
             onPreviewTap = (try c.decodeIfPresent(ActionList.self, forKey: .onPreviewTap))?.actions ?? []
             isEnabled = try c.decodeLenientBoolExpression(forKey: .isEnabled)
+            opensOnTap = (try? c.decodeIfPresent(String.self, forKey: .trigger)) == "tap"
         }
 
         struct Preview: Decodable, Sendable {
@@ -115,10 +119,12 @@ extension DSL.Model {
             let destructive: Bool
             let isEnabled: String?
             let hidden: String?
+            /// Bool or expression (0.7.27): the row carries the checkmark.
+            let selected: String?
             let actions: [Action]
 
             private enum CodingKeys: String, CodingKey {
-                case id, title, subtitle, icon, destructive, isEnabled, hidden, actions, type
+                case id, title, subtitle, icon, destructive, isEnabled, hidden, selected, actions, type
             }
 
             init(from decoder: any Decoder) throws {
@@ -127,7 +133,7 @@ extension DSL.Model {
                     isDivider = true
                     id = (try? c.decodeIfPresent(String.self, forKey: .id)).flatMap { $0 } ?? "divider"
                     title = ""; subtitle = nil; icon = nil; destructive = false
-                    isEnabled = nil; hidden = nil; actions = []
+                    isEnabled = nil; hidden = nil; selected = nil; actions = []
                     return
                 }
                 isDivider = false
@@ -138,6 +144,7 @@ extension DSL.Model {
                 destructive = try c.decodeIfPresent(Bool.self, forKey: .destructive) ?? false
                 isEnabled = try c.decodeLenientBoolExpression(forKey: .isEnabled)
                 hidden = try c.decodeLenientBoolExpression(forKey: .hidden)
+                selected = try c.decodeLenientBoolExpression(forKey: .selected)
                 actions = (try c.decodeIfPresent(ActionList.self, forKey: .actions))?.actions ?? []
             }
         }

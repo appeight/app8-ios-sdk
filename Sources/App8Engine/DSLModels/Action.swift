@@ -147,6 +147,24 @@ extension DSL.Model {
         var alertTitle: String?                    // Alert title
         var alertMessage: String?                  // Alert message
         var alertActions: AlertActionList?          // Alert buttons: a list, or one object read as a list of one
+        var style: LenientText?                    // showAlert: "actionSheet" (0.7.27); otherwise ignored
+        var anchor: AlertAnchor?                   // showAlert actionSheet: the component it points at (0.7.27)
+
+        /// A text field that reads anything else as absent (a key other
+        /// action types may use with another shape).
+        struct LenientText: Decodable, Sendable {
+            let value: String?
+            init(from decoder: any Decoder) throws { value = try? decoder.singleValueContainer().decode(String.self) }
+        }
+
+        /// `anchor` of an action sheet: `{ "component": "<id>" }`, leniently.
+        struct AlertAnchor: Decodable, Sendable {
+            let component: String?
+            private enum CodingKeys: String, CodingKey { case component }
+            init(from decoder: any Decoder) throws {
+                component = (try? decoder.container(keyedBy: CodingKeys.self)).flatMap { try? $0.decodeIfPresent(String.self, forKey: .component) }
+            }
+        }
 
         // Haptic
         var hapticStyle: HapticStyle?              // Feedback type: light, medium, heavy, success, warning, error, selection
