@@ -190,6 +190,34 @@ class VariableActionHandlerTests: XCTestCase {
         XCTAssertTrue(variableStore.hasVariable(name: "counter"))
     }
 
+    /// variables.md, "An expression as initialValue": evaluated once at definition, after the
+    /// variables of its batch it reads; a lone expression keeps its type; `resetVariables`
+    /// restores the value it had then (web: initial-values.test.ts, the same cases).
+    func testAnInitialValueExpressionResolvesOnceKeepsItsTypeAndResetRestoresIt() throws {
+        let store = VariableStore()
+        try store.defineVariables([
+            "greeting": VariableDefinition(type: .string, initialValue: "Hello {{userName}}"),
+            "userName": VariableDefinition(type: .string, initialValue: "Ada"),
+            "limit": VariableDefinition(type: .number, initialValue: "{{base * 2}}"),
+            "base": VariableDefinition(type: .number, initialValue: 3),
+            "isBig": VariableDefinition(type: .boolean, initialValue: "{{base > 1}}"),
+        ])
+        XCTAssertEqual(store.getValue(name: "greeting") as? String, "Hello Ada")
+        XCTAssertEqual((store.getValue(name: "limit") as? NSNumber)?.doubleValue, 6)
+        XCTAssertFalse(store.getValue(name: "limit") is String)
+        XCTAssertEqual(store.getValue(name: "isBig") as? Bool, true)
+
+        try store.setValue(name: "userName", value: "Grace")
+        try store.setValue(name: "base", value: 10)
+        XCTAssertEqual(store.getValue(name: "greeting") as? String, "Hello Ada", "resolved once, not computed")
+        XCTAssertEqual((store.getValue(name: "limit") as? NSNumber)?.doubleValue, 6)
+
+        try store.setValue(name: "limit", value: 100)
+        try actionHandler.execute(action: createResetVariablesAction(), store: store, context: VariableContext(store: store))
+        XCTAssertEqual((store.getValue(name: "limit") as? NSNumber)?.doubleValue, 6)
+        XCTAssertEqual(store.getValue(name: "greeting") as? String, "Hello Ada")
+    }
+
     // MARK: - Error Cases
 
     func testUpdateVariableMissingVariableName() {

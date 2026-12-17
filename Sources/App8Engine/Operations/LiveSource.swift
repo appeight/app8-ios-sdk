@@ -43,10 +43,13 @@ extension OperationRunner {
         }
         let context = VariableContext(store: service.appVariableStore).overlaying("params", value: params)
         let resolved = (operation.params ?? [:]).mapValues { value($0.value, context) }
-        let stream = source.subscribe(name: sourceName, params: resolved)
         let generation = App8Session.generation
-        let resultExpression = operation.result
+        let resultExpression = operation.result, bound = operation.session != "none"
         return Task { @MainActor [weak self] in
+            // A closed session (between endSession and startSession): subscribe once it opens.
+            if bound { await App8Session.opened() }
+            guard !Task.isCancelled, App8Session.generation == generation else { return }
+            let stream = source.subscribe(name: sourceName, params: resolved)
             do {
                 for try await data in stream {
                     guard !Task.isCancelled, App8Session.generation == generation, let self else { return }

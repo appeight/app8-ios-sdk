@@ -24,6 +24,19 @@ final class FocusManager {
 
     private(set) var currentFocusId: String?
 
+    /// The focused field's view.
+    var focusedView: UIView? { currentFocusId.flatMap { focusables[$0]?.value } }
+
+    /// The id a field's view is registered under.
+    func registeredFocusId(of view: UIView) -> String? {
+        focusables.first { $0.value.value === view }?.key
+    }
+
+    /// The views of the registered focusable fields, other than the focused one.
+    var otherFocusableViews: [UIView] {
+        focusables.compactMap { id, box in id == currentFocusId ? nil : box.value }
+    }
+
     private let focusChangeSubject = PassthroughSubject<String?, Never>()
     var focusChange: AnyPublisher<String?, Never> {
         focusChangeSubject.eraseToAnyPublisher()
@@ -40,6 +53,14 @@ final class FocusManager {
         }
         // A `focus` asked for before this field existed (a screen's `appear`).
         if pending != nil { DispatchQueue.main.async { [weak self] in self?.retryPending() } }
+    }
+
+    /// Forgets `id` only while `view` is the one registered under it: a cell
+    /// whose content is built again registers its new field under the same id
+    /// before the old one leaves, and the old one must not take it away.
+    func unregister(id: String, view: UIView) {
+        guard focusables[id]?.value == nil || focusables[id]?.value === view else { return }
+        unregister(id: id)
     }
 
     func unregister(id: String) {

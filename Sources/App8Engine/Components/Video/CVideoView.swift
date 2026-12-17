@@ -203,10 +203,20 @@ class CVideoView: App8BaseView<DSL.Model.Component.Video.C>, CViewProtocol {
         let effectiveUrl = resolvedUrl
             ?? (resolvedName.flatMap { $0.hasPrefix("http://") || $0.hasPrefix("https://") ? $0 : nil })
 
-        let key = effectiveUrl ?? resolvedName ?? remoteAsset.id ?? ""
+        let stored = [resolvedUrl, resolvedName].compactMap { $0 }.first { VideoStore.videoId($0) != nil }
+        let key = stored ?? effectiveUrl ?? resolvedName ?? remoteAsset.id ?? ""
         guard lastLoadedKey != key else { return }
         lastLoadedKey = key
         teardownPlayer()
+        // A video the engine stored (`video://`, photos.md "Videos"): its file on this device, or nothing.
+        if let id = VideoStore.videoId(key) {
+            showPrePlaybackPoster(videoURL: nil)
+            guard let file = VideoStore.fileURL(appId: viewModel.service.context.persistenceId, id: id) else {
+                viewModel.service.context.logger.warning("video: '\(key)' is not a stored video of this app — rendering empty")
+                return
+            }
+            return buildPlayer(url: file)
+        }
         // Show image-based posters during the download; frame-based posters are
         // filled in once `buildPlayer` has the resolved URL.
         showPrePlaybackPoster(videoURL: nil)
@@ -520,6 +530,10 @@ class CVideoView: App8BaseView<DSL.Model.Component.Video.C>, CViewProtocol {
                 .flatMap { $0.isEmpty ? nil : $0 }
             let effectiveUrl = resolvedUrl
                 ?? (resolvedName.flatMap { $0.hasPrefix("http://") || $0.hasPrefix("https://") ? $0 : nil })
+            // A stored photo (a video's `poster`, photos.md "Videos").
+            if let id = PhotoStore.photoId(resolvedUrl) ?? PhotoStore.photoId(resolvedName) {
+                return await PhotoStore.loadImage(appId: viewModel.service.context.persistenceId, id: id)
+            }
             if let data = try? await viewModel.service.dataSource.getAsset(assetId: source.id, assetName: resolvedName),
                let decoded = await ImageLoader.decodeForDisplay(data: data) {
                 return decoded

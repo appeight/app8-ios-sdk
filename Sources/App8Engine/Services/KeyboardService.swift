@@ -91,6 +91,7 @@ final class KeyboardHeightService: KeyboardHeightServiceProtocol {
     
     private func setup() {
         tapGR.cancelsTouchesInView = false
+        tapGR.delegate = KeyboardTapFilter.shared
     }
     
     private func setupBindings() {

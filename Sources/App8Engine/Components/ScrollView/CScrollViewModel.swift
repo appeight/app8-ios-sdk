@@ -43,6 +43,8 @@ extension DSL.Model.Component {
             /// Vertical only: the first child stays pinned to the top on pull-down
             /// and grows by the pull distance (stretchy header).
             let stretchesTopChild: Bool?
+            /// Where a focused field comes to rest above the keyboard (scroll-view.md, "The keyboard"). Since 0.7.27.
+            let keyboardScroll: KeyboardScroll?
 
             /// Zoom is on when `maximumZoomScale` > 1 (or `minimumZoomScale` < 1).
             var zoomEnabled: Bool {

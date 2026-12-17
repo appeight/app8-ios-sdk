@@ -37,8 +37,6 @@ class CScrollViewView: App8BaseView<DSL.Model.Component.ScrollView.C>, CViewProt
     private weak var topChildView: UIView?
     private var lastStretch: CGFloat = 0
 
-    private var focusCancellable: AnyCancellable?
-    private var keyboardCancellable: AnyCancellable?
 
     // MARK: - Auto-scroll (marquee)
 
@@ -117,47 +115,17 @@ class CScrollViewView: App8BaseView<DSL.Model.Component.ScrollView.C>, CViewProt
 
     // MARK: - Auto-scroll to Focused Input
 
+    /// scroll-view.md, "The keyboard" (KeyboardFollower).
+    private var keyboardFollower: KeyboardFollower?
+
     private func setupAutoScrollToFocus() {
-        guard let focusManager = viewModel?.service.context.focusManager else { return }
-        focusCancellable = focusManager.focusChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] focusedId in
-                guard let self, let focusedId else { return }
-                self.scrollToFocusedView(id: focusedId)
-            }
-    }
-
-    private func scrollToFocusedView(id: String) {
-        guard let viewModel else { return }
-
-        guard let focusedView = viewModel.service.componentRegistry.viewRegistry.view(forId: id),
-              focusedView.isDescendant(of: scrollContentView) else {
-            return
-        }
-
-        let keyboardHeight = viewModel.service.context.keyboardService.currentHeight
-        let frameInScrollView = focusedView.convert(focusedView.bounds, to: scrollView)
-
-        let visibleHeight = scrollView.bounds.height - keyboardHeight
-        let visibleRect = CGRect(
-            x: scrollView.contentOffset.x,
-            y: scrollView.contentOffset.y,
-            width: scrollView.bounds.width,
-            height: visibleHeight
-        )
-
-        if visibleRect.contains(frameInScrollView) {
-            return
-        }
-
-        let padding: CGFloat = 20
-        var targetRect = frameInScrollView
-        targetRect.size.height += padding
-
-        // Delay lets the keyboard animation start before scrolling.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            self?.scrollView.scrollRectToVisible(targetRect, animated: true)
-        }
+        guard let viewModel, keyboardFollower == nil else { return }
+        keyboardFollower = KeyboardFollower(
+            scrollView: scrollView, content: scrollContentView, context: viewModel.service.context,
+            isActive: { [weak self] in self.map { $0.scrollsVertically && !$0.zoomMode } ?? false },
+            room: { [weak self] in self?.scrollView.keyboardRoom ?? 0 },
+            setRoom: { [weak self] in self?.scrollView.keyboardRoom = $0 },
+            placement: { [weak self] in self?.viewModel?.component.properties.keyboardScroll ?? KeyboardScroll() })
     }
 
     override func applyStyle(
@@ -554,6 +522,7 @@ class CScrollViewView: App8BaseView<DSL.Model.Component.ScrollView.C>, CViewProt
         if newWindow == nil {
             stopAutoScrollDisplayLink()
         }
+        keyboardFollower?.scrollerMoves(toWindow: newWindow)
     }
 
     /// Installs the duplicated marquee content (if `infinite`) and starts the
@@ -926,10 +895,20 @@ final class App8ZoomingScrollView: UIScrollView {
         }
     }
 
+    /// The part of the scroll view the keyboard covers, beyond the safe area
+    /// UIKit adds (scroll-view.md, "The keyboard"): extra bottom room while a
+    /// field inside has the focus and the keyboard is up.
+    var keyboardRoom: CGFloat = 0 {
+        didSet { if abs(oldValue - keyboardRoom) > 0.01 { updateManagedBottomInset() } }
+    }
+
     func updateManagedBottomInset() {
-        guard managesBottomInset, insetAdjustmentMode != .automatic else { return }
+        guard managesBottomInset else { return }
+        // `automatic` leaves the authored inset as it is, until the keyboard needs room.
+        if insetAdjustmentMode == .automatic, keyboardRoom == 0,
+           abs(contentInset.bottom - authoredBottomInset) < 0.5, verticalScrollIndicatorInsets.bottom == 0 { return }
         let bottom = Self.bottomContentInset(mode: insetAdjustmentMode, authored: authoredBottomInset,
-                                             safeAreaBottom: safeAreaInsets.bottom, underBottomBar: isUnderBottomBar)
+                                             safeAreaBottom: safeAreaInsets.bottom, underBottomBar: isUnderBottomBar) + keyboardRoom
         if abs(contentInset.bottom - bottom) > 0.5 { contentInset.bottom = bottom }
         let indicator = max(0, bottom - authoredBottomInset)
         if abs(verticalScrollIndicatorInsets.bottom - indicator) > 0.5 { verticalScrollIndicatorInsets.bottom = indicator }

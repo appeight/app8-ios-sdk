@@ -5,6 +5,13 @@ import UIKit
 @MainActor
 final class ModalViewController: UIViewController {
 
+    /// The opening action's `onResult` (navigation.md, "Result from a modal").
+    var onResult: (@MainActor (Any?) -> Void)?
+    /// The result a `dismiss` gave for it (nil: closed without one).
+    var pendingResult: Any?
+    /// Closed by a route: `onResult` does not run.
+    var closesWithoutResult = false
+
     private let screenLoader: ScreenLoaderProtocol
     private let appService: App8Service
     private let initialParams: [String: Any]?

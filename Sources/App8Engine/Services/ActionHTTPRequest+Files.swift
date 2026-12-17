@@ -31,7 +31,7 @@ extension ActionHTTPRequest {
         if RequestBody.isFileOrForm(body), upper != "GET" {
             let box = SendableBox(value: body)
             let result = await Task.detached(priority: .userInitiated) { () -> Result<SendableBox<RequestBody.Encoded?>, RequestBody.Failure> in
-                do { return .success(SendableBox(value: try RequestBody.encode(box.value, appId: appId))) }
+                do { return .success(SendableBox(value: try await RequestBody.encode(box.value, appId: appId))) }
                 catch let failure as RequestBody.Failure { return .failure(failure) }
                 catch { return .failure(.unreadable("\(error)")) }
             }.value

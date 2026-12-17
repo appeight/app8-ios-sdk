@@ -162,10 +162,11 @@ final class DataTests: XCTestCase {
         XCTAssertEqual(Array(data.prefix(2)), [0xFF, 0xD8], "JPEG")
     }
 
-    func testAFormSendsTextAndFilePartsSortedByKey() throws {
-        let encoded = try XCTUnwrap(RequestBody.encode(["multipart": [
+    func testAFormSendsTextAndFilePartsSortedByKey() async throws {
+        let made = try await RequestBody.encode(["multipart": [
             "picture": ["file": photo, "contentType": "image/jpeg", "name": "p.jpg"], "caption": "Hi {{x}}", "count": 2, "gone": NSNull(),
-        ]], appId: appId, boundary: "B"))
+        ]], appId: appId, boundary: "B")
+        let encoded = try XCTUnwrap(made)
         XCTAssertEqual(encoded.contentType, "multipart/form-data; boundary=B")
         let text = String(decoding: encoded.data, as: UTF8.self)
         let caption = try XCTUnwrap(text.range(of: #"name="caption""#)), count = try XCTUnwrap(text.range(of: #"name="count""#)), picture = try XCTUnwrap(text.range(of: #"name="picture""#))
@@ -177,14 +178,26 @@ final class DataTests: XCTestCase {
         XCTAssertEqual(encoded.data.suffix(7), Data("--B--\r\n".utf8))
     }
 
-    func testAFileValueThatIsNotAnEngineReferenceIsNeverReadOrSent() throws {
+    private func notReferences() throws -> (bad: [String], cleanup: () -> Void) {
         let other = PhotoStore.reference(id: try PhotoStore.save(photoBytes, appId: "another-app"))
-        defer { PhotoStore.photoId(other).map { PhotoStore.delete(appId: "another-app", id: $0) } }
         let path = PhotoStore.fileURL(appId: appId, id: PhotoStore.photoId(photo)!)!.path
         let bad: [String] = [path, "file://\(path)", "https://example.com/a.jpg", "photo://not-a-uuid", "photo://00000000-0000-4000-8000-000000000000", other, "42"]
+        return (bad, { PhotoStore.photoId(other).map { PhotoStore.delete(appId: "another-app", id: $0) } })
+    }
+
+    func testAFileValueThatIsNotAnEngineReferenceIsNeverRead() async throws {
+        let (bad, cleanup) = try notReferences()
+        defer { cleanup() }
         for value in bad {
-            XCTAssertThrowsError(try RequestBody.encode(["file": value, "contentType": "image/jpeg"], appId: appId), value)
-            XCTAssertThrowsError(try RequestBody.encode(["multipart": ["a": "x", "f": ["file": value]]], appId: appId), value)
+            await assertThrowsAsync(value) { _ = try await RequestBody.encode(["file": value, "contentType": "image/jpeg"], appId: self.appId) }
+            await assertThrowsAsync(value) { _ = try await RequestBody.encode(["multipart": ["a": "x", "f": ["file": value]]], appId: self.appId) }
+        }
+    }
+
+    func testAFileValueThatIsNotAnEngineReferenceIsNeverSent() throws {
+        let (bad, cleanup) = try notReferences()
+        defer { cleanup() }
+        for value in bad {
             try run(#"{ "type": "updateVariable", "variableName": "done", "value": "" }"#)
             try run(#"{ "type": "request", "method": "POST", "url": "https://api.example.com/p", "body": { "file": "\#(value)", "contentType": "image/jpeg" }, "onError": { "type": "updateVariable", "variableName": "done", "value": "status {{response.status}}" } }"#)
             waitFor("refused \(value)") { app("done") as? String == "status 0" }
@@ -399,4 +412,9 @@ final class SessionOperationTests: XCTestCase {
         XCTAssertEqual(harness.service.appVariableStore.getValue(name: "done") as? String, "")
         XCTAssertEqual((harness.service.appVariableStore.getValue(name: "saved") as? [String: Any])?.isEmpty, true)
     }
+}
+
+/// XCTAssertThrowsError for async code.
+@MainActor func assertThrowsAsync(_ message: String = "", file: StaticString = #filePath, line: UInt = #line, _ body: () async throws -> Void) async {
+    do { try await body(); XCTFail("did not throw: \(message)", file: file, line: line) } catch {}
 }

@@ -50,11 +50,10 @@ enum PhotoStore {
         return s.isEmpty || s == "." || s == ".." ? "default" : s
     }
 
-    /// Writes a JPEG and returns its new id.
-    static func save(_ jpeg: Data, appId: String) throws -> String {
+    /// Writes a JPEG and returns its id: a new one, or `id` (a video's poster has the video's id).
+    static func save(_ jpeg: Data, appId: String, id: String = UUID().uuidString.lowercased()) throws -> String {
         guard let dir = directory(appId: appId) else { throw CocoaError(.fileNoSuchFile) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let id = UUID().uuidString.lowercased()
         try jpeg.write(to: dir.appendingPathComponent("\(id).jpg"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         decoded.removeObject(forKey: "\(appId)/\(id)" as NSString)
         return id
@@ -87,7 +86,7 @@ enum PhotoStore {
         return removed
     }
 
-    /// Runs `sweep` off the main thread with the app's stored persisted values
+    /// Runs `sweep` (and the videos' sweep) off the main thread with the app's stored persisted values
     /// (UserDefaults suite `app8.<appId>`, keys `var.*`).
     @MainActor static func sweepInBackground(appId: String) {
         let suite = VariablePersistence.suiteName(appId: appId)
@@ -98,6 +97,7 @@ enum PhotoStore {
                 .filter { $0.key.hasPrefix(prefix) }
                 .compactMap { ($0.value as? Data).flatMap { String(data: $0, encoding: .utf8) } }
             sweep(appId: appId, persistedJSON: values)
+            VideoStore.sweep(appId: appId, persistedJSON: values)
         }
     }
 

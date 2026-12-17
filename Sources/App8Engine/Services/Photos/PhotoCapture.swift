@@ -5,15 +5,20 @@
 //  The system UI of `capturePhoto` (docs/photos.md): the chooser (action
 //  sheet), the camera (UIImagePickerController, after the camera permission)
 //  and the library (PHPickerViewController, no permission). Answers once with
-//  an image, a cancel or an error.
+//  an image, a cancel or an error. `captureVideo` (photos.md, "Videos") uses the
+//  same flow for a movie: the camera records (it also needs the microphone usage
+//  text), the library picks one.
 //
 
 import AVFoundation
 import PhotosUI
 import UIKit
+import UniformTypeIdentifiers
 
 enum PhotoPick {
     case image(UIImage, source: String)
+    /// A movie in a temporary file that belongs to the receiver.
+    case movie(URL, source: String)
     case cancel
     case error(code: String, message: String)
 }
@@ -22,6 +27,10 @@ struct PhotoCaptureRequest {
     enum Source: String { case camera, library, cameraOrLibrary }
     var source: Source = .cameraOrLibrary
     var front = false
+    /// A movie instead of a photo (`captureVideo`).
+    var video = false
+    /// `captureVideo`: the camera stops recording after this many seconds.
+    var maxDuration: Double?
     var cameraLabel = "Take Photo"
     var libraryLabel = "Choose from Library"
     var cancelLabel = "Cancel"
@@ -69,7 +78,7 @@ final class PhotoCapture: NSObject {
         case .camera: openCamera()
         case .library: openLibrary()
         case .cameraOrLibrary:
-            if cameraHardware || simulatorImage != nil { showChooser() } else { openLibrary() }
+            if cameraHardware || simulatorStandIn { showChooser() } else { openLibrary() }
         }
     }
 
@@ -86,6 +95,19 @@ final class PhotoCapture: NSObject {
         #endif
         return nil
     }
+
+    /// Simulator only: `APP8_SIMULATOR_CAMERA_VIDEO=<file>` stands in for a recording, as the image does for a photo.
+    private var simulatorMovie: URL? {
+        #if targetEnvironment(simulator)
+        if let path = ProcessInfo.processInfo.environment["APP8_SIMULATOR_CAMERA_VIDEO"], !path.isEmpty,
+           FileManager.default.fileExists(atPath: path) {
+            return URL(fileURLWithPath: path)
+        }
+        #endif
+        return nil
+    }
+
+    private var simulatorStandIn: Bool { request.video ? simulatorMovie != nil : simulatorImage != nil }
 
     private func showChooser() {
         guard let top = Self.topViewController() else { return finish(.error(code: "unavailable", message: "no view controller to present from")) }
@@ -109,6 +131,11 @@ final class PhotoCapture: NSObject {
             logger?.warning("photo.camera.usageDescriptionMissing: add NSCameraUsageDescription to the host Info.plist")
             return finish(.error(code: "unavailable", message: "NSCameraUsageDescription missing"))
         }
+        // A recording has sound: without the microphone text iOS would terminate the app too.
+        if request.video, Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") == nil {
+            logger?.warning("photo.camera.usageDescriptionMissing: captureVideo from the camera needs NSMicrophoneUsageDescription in the host Info.plist")
+            return finish(.error(code: "unavailable", message: "NSMicrophoneUsageDescription missing"))
+        }
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             presentCamera()
@@ -126,8 +153,12 @@ final class PhotoCapture: NSObject {
     }
 
     private func presentCamera() {
-        // Simulator: its camera shows no frames, so a configured image stands in.
-        if let image = simulatorImage {
+        // Simulator: its camera shows no frames, so a configured image or movie stands in.
+        if request.video, let movie = simulatorMovie {
+            guard let copy = Self.temporaryCopy(of: movie) else { return finish(.error(code: "failed", message: "the video could not be read")) }
+            return finish(.movie(copy, source: "camera"))
+        }
+        if !request.video, let image = simulatorImage {
             return finish(.image(image, source: "camera"))
         }
         guard cameraHardware, let top = Self.topViewController() else {
@@ -135,7 +166,11 @@ final class PhotoCapture: NSObject {
         }
         let picker = UIImagePickerController()
         picker.sourceType = .camera
-        picker.mediaTypes = ["public.image"]
+        picker.mediaTypes = [request.video ? UTType.movie.identifier : UTType.image.identifier]
+        if request.video {
+            picker.cameraCaptureMode = .video
+            if let max = request.maxDuration, max > 0 { picker.videoMaximumDuration = max }
+        }
         let device: UIImagePickerController.CameraDevice = request.front ? .front : .rear
         if UIImagePickerController.isCameraDeviceAvailable(device) { picker.cameraDevice = device }
         picker.delegate = self
@@ -146,12 +181,20 @@ final class PhotoCapture: NSObject {
     private func openLibrary() {
         guard let top = Self.topViewController() else { return finish(.error(code: "unavailable", message: "no view controller to present from")) }
         var config = PHPickerConfiguration()
-        config.filter = .images
+        config.filter = request.video ? .videos : .images
         config.selectionLimit = 1
         let picker = PHPickerViewController(configuration: config)
         picker.delegate = self
         picker.presentationController?.delegate = self
         top.app8PresentInScreenStyle(picker)
+    }
+
+    /// A copy in the temporary directory (the system removes its own file when the callback returns).
+    nonisolated static func temporaryCopy(of url: URL) -> URL? {
+        let ext = url.pathExtension.isEmpty ? "mov" : url.pathExtension
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent("app8-pick-\(UUID().uuidString).\(ext)")
+        do { try FileManager.default.copyItem(at: url, to: copy) } catch { return nil }
+        return copy
     }
 
     static func topViewController() -> UIViewController? {
@@ -166,9 +209,12 @@ final class PhotoCapture: NSObject {
 extension PhotoCapture: UIImagePickerControllerDelegate, UINavigationControllerDelegate {
     nonisolated func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
         let image = info[.originalImage] as? UIImage
+        let movie = (info[.mediaURL] as? URL).flatMap { Self.temporaryCopy(of: $0) }
         MainActor.assumeIsolated {
             picker.dismiss(animated: true)
-            if let image { finish(.image(image, source: "camera")) } else { finish(.error(code: "failed", message: "the camera returned no image")) }
+            if request.video {
+                if let movie { finish(.movie(movie, source: "camera")) } else { finish(.error(code: "failed", message: "the camera returned no video")) }
+            } else if let image { finish(.image(image, source: "camera")) } else { finish(.error(code: "failed", message: "the camera returned no image")) }
         }
     }
 
@@ -185,6 +231,20 @@ extension PhotoCapture: PHPickerViewControllerDelegate {
         MainActor.assumeIsolated { picker.dismiss(animated: true) }
         guard let provider = results.first?.itemProvider else {
             MainActor.assumeIsolated { finish(.cancel) }
+            return
+        }
+        if MainActor.assumeIsolated({ request.video }) {
+            guard provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) else {
+                MainActor.assumeIsolated { finish(.error(code: "failed", message: "the video could not be read")) }
+                return
+            }
+            provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, error in
+                let copy = url.flatMap { Self.temporaryCopy(of: $0) }
+                let message = error?.localizedDescription ?? "the video could not be read"
+                Task { @MainActor [weak self] in
+                    if let copy { self?.finish(.movie(copy, source: "library")) } else { self?.finish(.error(code: "failed", message: message)) }
+                }
+            }
             return
         }
         guard provider.canLoadObject(ofClass: UIImage.self) else {

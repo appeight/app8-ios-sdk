@@ -71,6 +71,8 @@ final class ContextMenuBinder: NSObject, UIContextMenuInteractionDelegate {
         } else {
             previewProvider = nil
         }
+        // The field that has the focus keeps it while the menu is up (MenuPresence).
+        menuToken = MenuPresence.opening()
         // An identifier, so UIKit asks for the item's highlight and dismissal
         // previews (`preview.cornerRadius`) through the per-item delegate calls.
         return UIContextMenuConfiguration(identifier: "app8.contextMenu" as NSString, previewProvider: previewProvider) { [weak self] _ in
@@ -165,13 +167,27 @@ final class ContextMenuBinder: NSObject, UIContextMenuInteractionDelegate {
         }
     }
 
+    /// The open menu's MenuPresence token.
+    private var menuToken: Int?
+
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willDisplayMenuFor configuration: UIContextMenuConfiguration,
+        animator: UIContextMenuInteractionAnimating?
+    ) {
+        MenuPresence.shown(menuToken)
+    }
+
     func contextMenuInteraction(
         _ interaction: UIContextMenuInteraction,
         willEndFor configuration: UIContextMenuConfiguration,
         animator: UIContextMenuInteractionAnimating?
     ) {
         let context = viewModel?.componentService?.context
+        let token = menuToken
+        menuToken = nil
         let finish: () -> Void = { [weak self] in
+            MenuPresence.ended(token)
             guard let self else { return }
             // A prepared screen nobody pushed is dropped.
             self.prepareTask?.cancel()

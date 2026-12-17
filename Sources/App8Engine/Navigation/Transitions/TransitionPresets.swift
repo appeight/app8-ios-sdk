@@ -94,6 +94,8 @@ extension DSL.Model.ScreenTransition {
         var spacing: CGFloat = 8
         var pointer: ModalPointer? = nil
         var lift = false
+        /// `keyboardAlignment: "safeArea"` (transitions.md).
+        var keyboardSafeArea = false
         /// The anchor's frame in window coordinates, measured when the popup opens.
         var anchorFrame: CGRect? = nil
         /// The lifted anchor's snapshot frame in window coordinates (`lift`).
@@ -110,6 +112,13 @@ extension DSL.Model.ScreenTransition {
             if keyboardHeight > 0 {
                 let overlap = max(0, available.maxY - (bounds.maxY - keyboardHeight))
                 available.size.height = max(0, available.height - overlap)
+                // keyboardAlignment "safeArea": the room between the top safe
+                // area and the keyboard, whatever the margins and ignoresSafeArea.
+                if keyboardSafeArea, align == .center || align == .leading || align == .trailing {
+                    let top = bounds.minY + safeArea.top
+                    available.origin.y = top
+                    available.size.height = max(0, bounds.maxY - keyboardHeight - top)
+                }
             }
 
             let w = min(resolve(width, available: available.width, cross: nil), available.width)
@@ -290,7 +299,8 @@ extension DSL.Model.ScreenTransition {
             edge: m.edge ?? .top,
             spacing: CGFloat(m.spacing ?? 8),
             pointer: m.pointer,
-            lift: m.lift ?? false
+            lift: m.lift ?? false,
+            keyboardSafeArea: m.keyboardAlignmentSafeArea
         )
     }
 

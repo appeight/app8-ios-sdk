@@ -57,7 +57,12 @@ final class App8Service: A8.DataSourceHolder {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] item in
                 MainActor.assumeIsolated {
-                    guard let self, !self.appOwnsSystemVariable else { return }
+                    guard let self else { return }
+                    // Live constants that read `system` are applied one turn after it is
+                    // written: the layout has followed the keyboard one turn after this.
+                    let context = self.context
+                    defer { DispatchQueue.main.async { context.keyboardSettled.send(item) } }
+                    guard !self.appOwnsSystemVariable else { return }
                     let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first { $0.isKeyWindow }
                     let safeBottom = window?.safeAreaInsets.bottom ?? self.screenInsets.bottom
                     let height = item.height > 0 ? max(0, Double(item.height - safeBottom)) : 0

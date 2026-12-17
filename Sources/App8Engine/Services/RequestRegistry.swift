@@ -10,22 +10,61 @@
 
 import Foundation
 
-/// The app's session: it ends when the host clears the persisted data at an account change.
-/// Work started in one session (app-scope requests, live subscriptions) stops at its end and
-/// writes nothing after it.
+/// The app's session: the signed-in account's time in the app. An account change has two steps
+/// (host-integration.md, "Account change"): `App8.endSession()` ends it, `App8.startSession()`
+/// opens the next one once the host has the new credentials.
+///
+/// - Work started in one session (calls, app-scope requests, live subscriptions, query loads)
+///   stops at its end and writes nothing after it.
+/// - Between the two steps the session is closed: calls wait and go out when it opens, so none
+///   goes out with the old account's credentials. A call with `"session": "none"` (sign-in)
+///   does not wait.
 @MainActor
 enum App8Session {
     private(set) static var generation = 0
+    private(set) static var isOpen = true
+    private static var waiting: [CheckedContinuation<Void, Never>] = []
 
     static func end() {
         generation += 1
+        isOpen = false
         NotificationCenter.default.post(name: .app8SessionEnded, object: nil)
+    }
+
+    static func start() {
+        guard !isOpen else { return }
+        isOpen = true
+        let resumed = waiting
+        waiting = []
+        resumed.forEach { $0.resume() }
+        NotificationCenter.default.post(name: .app8SessionStarted, object: nil)
+    }
+
+    /// Returns when the session is open.
+    static func opened() async {
+        guard !isOpen else { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    /// Before the host's `prepareRequest`: waits for an open session (unless `bound` is false) and
+    /// returns the session the call belongs to.
+    static func enter(bound: Bool) async -> Int {
+        if bound { await opened() }
+        return generation
+    }
+
+    /// After the host's `prepareRequest`: throws when the session `mine` ended while the host
+    /// prepared the call, so a request it signed for the old account never goes out.
+    static func check(_ mine: Int, bound: Bool) throws {
+        guard !bound || (generation == mine && isOpen) else { throw CancellationError() }
     }
 }
 
 extension Notification.Name {
     /// `App8Session.end()`: the signed-in account changed.
     static let app8SessionEnded = Notification.Name("app8.session.ended")
+    /// `App8Session.start()`: the next account's session is open.
+    static let app8SessionStarted = Notification.Name("app8.session.started")
 }
 
 @MainActor

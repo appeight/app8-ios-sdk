@@ -92,6 +92,18 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
 
     let component: Component
     unowned let service: ComponentService
+    /// The same service, weak: callbacks that UIKit can deliver after the screen's
+    /// service is gone (a field ending editing as its screen pops, the keyboard
+    /// going down) check it before they reach `service`.
+    private weak var weakService: ComponentService?
+
+    /// Whether `service` is still there, for work that runs after an async hop:
+    /// `service` is unowned, and a screen's service can go before a view
+    /// holding this view model does. Read it before the hop, call it after.
+    func serviceLiveness() -> () -> Bool {
+        weak var held: ComponentService? = weakService
+        return { held != nil }
+    }
 
     /// Full hierarchical path for this component (e.g., "parent.child.grandchild")
     /// Used for scoped childStates resolution in template instances
@@ -381,6 +393,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         }
         self.component = c
         self.service = service
+        self.weakService = service
         self.componentPath = componentPath
 
         let parent = parentVariableStore ?? service.appVariableStore
@@ -435,7 +448,13 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             // After every variable exists: the params may read them.
             for (name, definition) in variables {
                 guard let query = definition.query else { continue }
-                service.queries.start(name: name, definition: query, store: variableStore)
+                let path = componentPath, logger = service.context.logger
+                service.queries.start(name: name, definition: query, store: variableStore, runCallbacks: { [weak self] actions, names in
+                    // Only while the screen lives (operations.md, "Query callbacks").
+                    guard let self, self.serviceLiveness()() else { return }
+                    let context = names.reduce(self.getVariableContext()) { $0.overlaying($1.key, value: $1.value) }
+                    for action in actions { self.executeAction(action, context: context, store: self.variableStore) }
+                }, log: { [weak logger] in logger?.warning("query.callbackLoop: \($0). componentPath='\(path)'") })
             }
             // `reloadDatasource` refreshes these later.
             for (name, definition) in datasourceSources {
@@ -1167,6 +1186,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                             transition: zoomTransition
                         )
                         request.appBackground = action.appBackground
+                        request.onResult = resultHandler(action, context: context, store: store)
                     } else {
                         request = NavigationRequest(type: .push(screenId: nextScreen, params: resolvedParams), transition: zoomTransition)
                         request.overTabs = action.over == "tabs"
@@ -1194,6 +1214,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                         transition: actionTransition
                     )
                     request.appBackground = action.appBackground
+                    request.onResult = resultHandler(action, context: context, store: store)
                     let onFailure = action.onFailure?.actions ?? []
                     let failureContext = context ?? getVariableContext()
                     request.onFailure = { [weak self] in
@@ -1212,6 +1233,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                         grabber: action.grabber
                     ))
                     request.appBackground = action.appBackground
+                    request.onResult = resultHandler(action, context: context, store: store)
                     NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
                 } else {
                     // Push. A nil transition lets the container apply the screen/app default.
@@ -1257,7 +1279,13 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             }
 
         case .dismiss:
-            let request = NavigationRequest(type: .dismiss)
+            var request = NavigationRequest(type: .dismiss)
+            let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
+            request.result = action.result.map { resolveActionValue($0.value, context: ctx) }
+            if let raw = action.count.map({ resolveActionValue($0.value, context: ctx) }) {
+                let n = (raw as? NSNumber)?.intValue ?? Int("\(raw)") ?? 1
+                request.dismissCount = max(1, n)
+            }
             NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
 
         case .selectTab:
@@ -1426,8 +1454,16 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         case .capturePhoto:
             runCapturePhoto(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
 
+        case .captureVideo:
+            runCaptureVideo(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
         case .deletePhoto:
             runDeletePhoto(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()))
+
+        case .readClipboard:
+            runReadClipboard(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
+        case .importImage:
+            runImportImage(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
 
         case .copyToClipboard:
             let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())

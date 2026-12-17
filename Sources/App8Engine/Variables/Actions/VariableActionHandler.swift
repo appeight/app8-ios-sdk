@@ -374,6 +374,10 @@ public final class VariableActionHandler {
     private func writeArray(_ array: [Any], to name: String, store: VariableStoreProtocol) throws {
         if var query = store.getValue(name: name) as? [String: Any], QueryValue.isQuery(query) {
             query["data"] = array
+            // A paged query's pages follow (operations.md, "Pages").
+            if let pages = query["pages"] as? [[String: Any]] {
+                query["pages"] = QueryValue.repage(pages, data: array)
+            }
             try store.setValue(name: name, value: query)
         } else {
             try store.setValue(name: name, value: array)

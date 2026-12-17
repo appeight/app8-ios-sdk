@@ -55,10 +55,13 @@ extension DSL.Model.ScreenTransition {
         /// The anchor stays above the dimming and can be tapped: the tap
         /// closes the popup and goes on to the anchor.
         var lift: Bool?
+        /// `keyboardAlignment: "safeArea"`: with the keyboard up, a centred card
+        /// centres between the top safe area and the keyboard's top (0.7.27).
+        var keyboardAlignmentSafeArea: Bool = false
 
         private enum CodingKeys: String, CodingKey {
             case width, height, maxHeight, align, margin, corner, shadow, ignoresSafeArea, avoidsKeyboard
-            case anchor, edge, spacing, pointer, lift
+            case anchor, edge, spacing, pointer, lift, keyboardAlignment
         }
 
         init(from decoder: any Decoder) throws {
@@ -78,6 +81,7 @@ extension DSL.Model.ScreenTransition {
             self.spacing = (try? c.decodeIfPresent(Double.self, forKey: .spacing)) ?? nil
             self.pointer = (try? c.decodeIfPresent(ModalPointer.self, forKey: .pointer)) ?? nil
             self.lift = (try? c.decodeIfPresent(Bool.self, forKey: .lift)) ?? nil
+            self.keyboardAlignmentSafeArea = ((try? c.decodeIfPresent(String.self, forKey: .keyboardAlignment)) ?? nil) == "safeArea"
         }
 
         init(
@@ -140,7 +144,7 @@ extension DSL.Model.ScreenTransition {
         /// time (`{ "preset": "sheet", "presentation": { "height": "50%" } }`).
         func merging(_ override: ModalPresentation?) -> ModalPresentation {
             guard let override else { return self }
-            return ModalPresentation(
+            var merged = ModalPresentation(
                 width: override.width ?? width,
                 height: override.height ?? height,
                 maxHeight: override.maxHeight ?? maxHeight,
@@ -156,6 +160,8 @@ extension DSL.Model.ScreenTransition {
                 pointer: override.pointer ?? pointer,
                 lift: override.lift ?? lift
             )
+            merged.keyboardAlignmentSafeArea = override.keyboardAlignmentSafeArea || keyboardAlignmentSafeArea
+            return merged
         }
     }
 
