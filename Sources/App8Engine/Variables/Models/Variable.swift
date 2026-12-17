@@ -35,7 +35,9 @@ public final class Variable {
         if isComputed {
             self.value = nil
         } else {
-            self.value = definition.rawInitialValue ?? definition.type.defaultValue()
+            // An object without an initial value is null (variables.md), as on
+            // the web; the other types start at their empty value.
+            self.value = definition.rawInitialValue ?? (definition.type == .object ? nil : definition.type.defaultValue())
         }
     }
 
