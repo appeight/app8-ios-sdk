@@ -41,6 +41,10 @@ enum InlineSymbols {
     /// touches. Default-ignorable, so it draws nothing and has no width.
     static let wordJoiner = "\u{2060}"
 
+    /// The font a UILabel gives a character that has none: an `align:
+    /// "baseline"` attachment's, as in a native label.
+    static let nativeAttachmentFont = UIFont.systemFont(ofSize: 17)
+
     /// The default space between a symbol and a character it touches, in em.
     static let defaultSpacing: CGFloat = 0.25
 
@@ -111,14 +115,29 @@ enum InlineSymbols {
                 } else if touchesAfter {
                     after = symbol.spacing * fontSize
                 }
-                return attachment(for: symbol, attributes: attributes, defaultColor: defaultColor, trailing: max(0, after + baseKern), cache: cache)
+                // `baseline`: UIKit's own attachment, so the letter spacing
+                // of the text does not reach it (its character has no kern).
+                let kernAfter = symbol.baseline ? 0 : baseKern
+                return attachment(for: symbol, attributes: attributes, defaultColor: defaultColor, trailing: max(0, after + kernAfter), cache: cache)
                     .map { (symbol, $0) }
             }
             guard !drawn.isEmpty else { continue }
             let joiner = NSAttributedString(string: wordJoiner, attributes: attributes)
             let group = NSMutableAttributedString()
-            if touchesBefore { group.append(joiner) }
-            for (i, (_, attachment)) in drawn.enumerated() {
+            // `align: "baseline"` symbols are what NSAttributedString(attachment:)
+            // gives in a UILabel: a U+FFFC with the attachment, no kern or
+            // paragraph style of its own and no word joiners around it. A
+            // UILabel draws a character without a font in its default font
+            // (the system font at 17 pt), not the text's: that font is set
+            // here, so the label's own `font` (the style's) does not fill it.
+            if touchesBefore, !drawn[0].0.baseline { group.append(joiner) }
+            for (i, (symbol, attachment)) in drawn.enumerated() {
+                if symbol.baseline {
+                    let native = NSMutableAttributedString(attachment: attachment)
+                    native.addAttribute(.font, value: nativeAttachmentFont, range: NSRange(location: 0, length: native.length))
+                    group.append(native)
+                    continue
+                }
                 var attrs = attributes
                 attrs[.attachment] = attachment
                 // The attachment is not text: no decoration under it, and its
@@ -126,10 +145,10 @@ enum InlineSymbols {
                 attrs[.underlineStyle] = nil
                 attrs[.strikethroughStyle] = nil
                 attrs[.kern] = nil
-                if i > 0 { group.append(joiner) }
+                if i > 0, !drawn[i - 1].0.baseline { group.append(joiner) }
                 group.append(NSAttributedString(string: "\u{FFFC}", attributes: attrs))
             }
-            if touchesAfter { group.append(joiner) }
+            if touchesAfter, !drawn[drawn.count - 1].0.baseline { group.append(joiner) }
             // The left spacing: after the character the first symbol touches.
             if touchesBefore, drawn[0].0.spacing != 0 {
                 let previous = string.rangeOfComposedCharacterSequence(at: offset - 1)
