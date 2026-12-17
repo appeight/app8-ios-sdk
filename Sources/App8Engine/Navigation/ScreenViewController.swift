@@ -115,6 +115,8 @@ final class ScreenViewController: BaseViewController {
 
     /// The part of a sheet the keyboard covers (`keepContentAboveKeyboardInSheet`),
     /// applied as a delta like `tabStripeInset`.
+    /// The height above the bottom safe area while the keyboard is down, in a sheet.
+    var sheetRestingContentHeight: CGFloat?
     var sheetKeyboardInset: CGFloat = 0 {
         didSet {
             additionalSafeAreaInsets.bottom = max(0, additionalSafeAreaInsets.bottom + sheetKeyboardInset - oldValue)
@@ -1080,7 +1082,15 @@ extension ScreenViewController {
         if selected != .large, keyboard.height > 0, !keyboard.frame.isEmpty {
             let bottom = view.convert(view.bounds, to: window).maxY
             let covered = bottom - window.convert(keyboard.frame, from: nil).minY
-            inset = max(0, covered - (view.safeAreaInsets.bottom - sheetKeyboardInset))
+            let base = view.safeAreaInsets.bottom - sheetKeyboardInset
+            inset = max(0, covered - base)
+            // The content keeps the height it had with the keyboard down: UIKit
+            // can grow the sheet by more than the keyboard covers.
+            if let resting = sheetRestingContentHeight {
+                inset = max(inset, view.bounds.height - base - resting)
+            }
+        } else if keyboard.height <= 0, sheetKeyboardInset == 0, selected != .large {
+            sheetRestingContentHeight = view.bounds.height - view.safeAreaInsets.bottom
         }
         if abs(sheetKeyboardInset - inset) > 0.5 { sheetKeyboardInset = inset }
     }

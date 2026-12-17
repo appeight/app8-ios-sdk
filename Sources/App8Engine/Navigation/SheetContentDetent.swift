@@ -18,16 +18,43 @@ final class SheetContentDetent {
     private var scheduled = false
     private var scrollHeights: [(UIScrollView, NSLayoutConstraint, NSKeyValueObservation)] = []
 
+    /// The keyboard is up: UIKit puts it under the sheet's bottom safe area,
+    /// so the sheet would grow by the keyboard and the home indicator's inset.
+    private var keyboardUp = false
+    nonisolated(unsafe) private var keyboardObserver: NSObjectProtocol?
+
     init(modal: ModalViewController) {
         self.modal = modal
+        keyboardObserver = NotificationCenter.default.addObserver(
+            forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+            MainActor.assumeIsolated { self?.keyboardChanged(frame: frame) }
+        }
+    }
+
+    deinit {
+        if let keyboardObserver { NotificationCenter.default.removeObserver(keyboardObserver) }
+    }
+
+    private func keyboardChanged(frame: CGRect?) {
+        guard let modal, let window = modal.view.window, let frame else { return }
+        let up = frame.minY < window.bounds.maxY - 1 && frame.height > 0
+        guard up != keyboardUp else { return }
+        keyboardUp = up
+        // Within the keyboard's animation: the sheet moves with it.
+        modal.sheetPresentationController?.invalidateDetents()
     }
 
     /// The UIKit detent: the measured height, else the largest one.
     func detent() -> UISheetPresentationController.Detent {
         .custom(identifier: Self.identifier) { [weak self] context in
             MainActor.assumeIsolated {
-                guard let height = self?.height else { return context.maximumDetentValue }
-                return min(height, context.maximumDetentValue)
+                guard let self, let height = self.height else { return context.maximumDetentValue }
+                // With the keyboard up the home indicator's inset is under the
+                // keyboard: without this the content got that much taller.
+                let under = self.keyboardUp ? (self.modal?.view.window?.safeAreaInsets.bottom ?? 0) : 0
+                return min(max(height - under, 1), context.maximumDetentValue)
             }
         }
     }
