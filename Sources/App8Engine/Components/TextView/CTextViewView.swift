@@ -219,7 +219,7 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
 
     func textViewDidBeginEditing(_ textView: UITextView) {
         // The screen can be gone already (UIKit ends editing as it leaves the window).
-        guard viewModel?.serviceIsAlive == true else { return }
+        guard viewModel?.serviceLiveness()() == true else { return }
         viewModel?.fireTrigger(.focus)
         viewModel?.executeAction(for: .onFocus)
         if let id = focusableId {
@@ -232,7 +232,7 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
             focusManager?.didFocus(id: nil)
         }
         // The screen can be gone already (UIKit ends editing as it leaves the window).
-        guard viewModel?.serviceIsAlive == true else { return }
+        guard viewModel?.serviceLiveness()() == true else { return }
         viewModel?.flushBoundText()
         if editsRefused { textView.isEditable = false }
         if editsRefused { viewModel?.followDisabledState(enabled: false, focused: false) }

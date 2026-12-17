@@ -37,10 +37,14 @@ extension DSL.Model.Style {
 
         @Wrapped var color: Color.Themed?
         @Wrapped var font: DSL.Model.Style.Font?
-        
+
+        /// A shadow that follows the glyphs (styles.md, Text shadow). Since 0.7.27.
+        var shadow: GlyphShadow?
+
         mutating func resolveStylePointers(resolver: (String) -> (any DSL.Model.Style.Entity)?) {
             _color.resolvePointer(type: .key(.color), resolver: resolver)
             _font.resolvePointer(type: .key(.font), resolver: resolver)
+            shadow?.layer?.resolveStylePointers(resolver: resolver)
         }
         
         func isResolved() -> Bool {
@@ -200,5 +204,37 @@ extension DSL.Model.Style.TextModel {
             return custom
         }
         return UIFont.systemFont(ofSize: fontSize, weight: weight)
+    }
+}
+
+extension DSL.Model.Style {
+    /// `shadow` on text and symbols (styles.md, Text shadow, 0.7.27): the
+    /// fields of a shadow layer, as one layer or a list (its first layer
+    /// counts). Lenient: anything else is no shadow.
+    struct GlyphShadow: Decodable, Sendable {
+        var layer: Shadow.Layer?
+
+        init(from decoder: any Decoder) throws {
+            if let one = try? Shadow.Layer(from: decoder) {
+                layer = one
+            } else {
+                layer = (try? Shadow(from: decoder))?.layers.first
+            }
+        }
+
+        /// Sets `layer`'s shadow on a view's layer: drawn from what the view
+        /// draws, so it follows the glyphs of a label or the shape of a symbol.
+        @MainActor
+        static func apply(_ shadow: Shadow.Layer?, to layer: CALayer) {
+            guard let shadow else {
+                layer.shadowOpacity = 0
+                return
+            }
+            layer.shadowPath = nil
+            layer.shadowColor = shadow.color.ui.cgColor
+            layer.shadowRadius = shadow.radius
+            layer.shadowOffset = shadow.offset.cgSize
+            layer.shadowOpacity = Float(max(0, min(1, shadow.opacity)))
+        }
     }
 }

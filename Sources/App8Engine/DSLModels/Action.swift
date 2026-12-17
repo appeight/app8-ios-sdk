@@ -113,6 +113,8 @@ extension DSL.Model {
         /// request: variable that follows the call from 0 to 1 (body sent, then answered). Since 0.7.27.
         /// `scope: app` keeps the call and its callbacks going when the screen is gone; `id` names it for `cancelRequest`.
         var progressVariable: String?
+        /// request: "none" sends it between `App8.endSession()` and `startSession()` (sign-in). Since 0.7.27.
+        var session: String?
         /// request / reloadDatasource: run on success (request: 2xx, with
         /// `response` in scope). One action or an array.
         var onSuccess: ActionList?
@@ -190,6 +192,8 @@ extension DSL.Model {
         var quality: AnyCodableValue?
         /// capturePhoto: chooser texts `camera`, `library`, `cancel` (expressions).
         var labels: [String: String]?
+        /// captureVideo: the camera stops recording after this many seconds (number or expression). Since 0.7.27.
+        var maxDuration: AnyCodableValue?
         /// capturePhoto: runs when the user closes the camera, library or chooser.
         /// openURL web flow: runs when the user closes the flow.
         var onCancel: ActionList?
@@ -197,7 +201,7 @@ extension DSL.Model {
         var returnURL: String?
         /// openURL web flow: runs on the return, with `returned` in scope.
         var onReturn: ActionList?
-        /// deletePhoto: the `photo://` reference (expression).
+        /// deletePhoto: the `photo://` or `video://` reference (expression).
         var ref: String?
 
         /// dismiss: the value handed to the action that opened the modal (`onResult`, 0.7.27).
@@ -327,6 +331,7 @@ extension DSL.Model {
 
             // Photos (photos.md): camera / library into a stored `photo://` reference
             case capturePhoto
+            case captureVideo
             case deletePhoto
 
             // System (actions.md, 0.7.27)

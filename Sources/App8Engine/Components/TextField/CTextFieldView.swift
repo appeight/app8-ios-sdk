@@ -259,7 +259,7 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
     func textFieldDidBeginEditing(_ textField: UITextField) {
         layoutMaskHint()
         // The screen can be gone already (UIKit ends editing as it leaves the window).
-        guard viewModel?.serviceIsAlive == true else { return }
+        guard viewModel?.serviceLiveness()() == true else { return }
         viewModel?.fireTrigger(.focus)
         viewModel?.executeAction(for: .onFocus)
         if let id = focusableId {
@@ -273,7 +273,7 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
             focusManager?.didFocus(id: nil)
         }
         // The screen can be gone already (UIKit ends editing as it leaves the window).
-        guard viewModel?.serviceIsAlive == true else { return }
+        guard viewModel?.serviceLiveness()() == true else { return }
         viewModel?.flushBoundText()
         if editsRefused { textField.isEnabled = false }
         if editsRefused { viewModel?.followDisabledState(enabled: false, focused: false) }

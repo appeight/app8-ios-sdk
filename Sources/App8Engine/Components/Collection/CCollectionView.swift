@@ -24,8 +24,13 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         cv.onFrameHeightChange = { [weak self] previous, height in
             self?.frameHeightDidChange(from: previous, to: height)
         }
+        cv.onSizeChange = { [weak self] in self?.applyPendingPlacements() }
+        madeCollectionView = cv
         return cv
     }()
+    /// `collectionView` once made: the layout is made inside its initializer, so reading
+    /// `collectionView` there would make it again.
+    private weak var madeCollectionView: App8CollectionView?
 
     private lazy var refreshControl: UIRefreshControl = {
         let rc = UIRefreshControl()
@@ -153,6 +158,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         followKeyboard(viewModel)
         bindCurrentPageVariable()
         bindScrollToItem()
+        bindLayoutExpressions()
         bindEmptyState()
         bindLoadingState()
         bindErrorState()
@@ -294,10 +300,10 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             collectionView.transform = CGAffineTransform(scaleX: 1, y: -1)
         }
 
-        let isHorizontal = viewModel?.component.properties.layout?.type == .horizontal
+        let isHorizontal = resolvedLayout?.type == .horizontal
         // Horizontal collections (carousels, chip rows) show no indicator
         // unless asked; vertical lists show one (collections.md).
-        let showIndicator = viewModel?.component.properties.layout?.showsScrollIndicator ?? !isHorizontal
+        let showIndicator = resolvedLayout?.showsScrollIndicator ?? !isHorizontal
         if isHorizontal {
             collectionView.showsHorizontalScrollIndicator = showIndicator
             collectionView.showsVerticalScrollIndicator = false
@@ -327,7 +333,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             // A vertical / grid collection inside a vertical scroll view, with no
             // height of its own, lets the outer scroll view scroll: it sizes to
             // its content like `scrollEnabled: false`.
-            let scrollEnabled = viewModel?.component.properties.layout?.scrollEnabled
+            let scrollEnabled = resolvedLayout?.scrollEnabled
                 ?? !(isInsideVerticalScrollView && !hasOwnHeight)
             collectionView.isScrollEnabled = scrollEnabled
             collectionView.keepsTopRestOnInsetChange = scrollEnabled && viewModel?.component.properties.inverted != true
@@ -354,11 +360,13 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         // clipsToBounds: explicit control over UICollectionView clipping.
         // Default: true (UIScrollView native behavior). Set to false on collections
         // where cell shadows need to render beyond collection bounds (e.g. carousels with avatars).
-        collectionView.clipsToBounds = viewModel?.component.properties.clipsToBounds ?? true
+        // `interaction.clipsToBounds` (layout.md) reaches the scroll views too: a rail whose
+        // cards cast shadows past its edges sets it to false (0.7.27; it clipped them before).
+        collectionView.clipsToBounds = viewModel?.component.properties.clipsToBounds ?? interactionClips ?? true
         // Apply only TOP to UICollectionView.contentInset (for scroll offset/collapsing headers)
         // Left/right/bottom are applied to section.contentInsets in layout creation
         // TODO: proper support of contentInsets
-        if let insets = viewModel?.component.properties.layout?.contentInsets {
+        if let insets = resolvedLayout?.contentInsets {
             collectionView.contentInset = UIEdgeInsets(top: insets.top ?? 0, left: 0, bottom: (insets.bottom ?? 0) + collectionView.keyboardRoom, right: 0)
         }
     }
@@ -366,8 +374,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     // MARK: - Layout Creation
 
     private func createLayout() -> UICollectionViewLayout {
-        guard let props = viewModel?.component.properties,
-              let layoutConfig = props.layout else {
+        guard let layoutConfig = resolvedLayout else {
             return createVerticalListLayout()
         }
 
@@ -513,12 +520,43 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     /// Where a shorter item sits in its cell, for a section with `itemHeight: "tallest"`.
     private func tallestAlignment(section: Int) -> DSL.Model.Component.Collection.Layout.ItemAlignment? {
         guard let props = viewModel?.component.properties else { return nil }
-        let config = props.layout?.type == .horizontal ? props.layout : sectionLayout(at: section)
+        let config = props.layout?.type == .horizontal ? resolvedLayout : sectionLayout(at: section)
         guard let config, config.type == .horizontal, config.itemHeightTallest else { return nil }
         return config.itemAlignment ?? .top
     }
 
     /// The section's height for `itemHeight: "tallest"`: every loaded item measured at `width`.
+    /// The height of an item in a list that scrolls sideways (collections.md, "Horizontal"):
+    /// never above `room`, the height UIKit's scroll view for it has, so that scroll view
+    /// cannot move up and down and take a vertical drag from what encloses it. An item
+    /// height of 220 × screen.width / 402 is 213.433 on a 390 screen, while the frame of the
+    /// same expression is laid out at 213.333: a tenth of a point of vertical scrolling that
+    /// kept every vertical drag on the rail (0.7.27). Within a pixel of `room`, `room`;
+    /// otherwise rounded down to the pixel.
+    nonisolated static func sidewaysItemHeight(_ height: CGFloat, room: CGFloat?, scale: CGFloat) -> CGFloat {
+        let s = max(scale, 1)
+        if let room, room > 0, abs(height - room) < 1 / s { return room }
+        return ((height * s) + 0.001).rounded(.down) / s
+    }
+
+    /// The component's `interaction.clipsToBounds`, resolved.
+    private var interactionClips: Bool? {
+        guard let viewModel, let clips = viewModel.component.interaction?.clipsToBounds else { return nil }
+        return viewModel.resolvePropertyToBool(clips)
+    }
+
+    private var pixelScale: CGFloat { max(traitCollection.displayScale, window?.screen.scale ?? 1, 1) }
+
+    /// The height a horizontal collection's items scroll in, once it is laid out.
+    private func horizontalRoom(_ config: DSL.Model.Component.Collection.Layout) -> CGFloat? {
+        // Bounds and the insets set here only (no adjustment pass while the layout is made).
+        guard let made = madeCollectionView else { return nil }
+        let h = made.bounds.height
+        guard h > 0 else { return nil }
+        let inset = made.contentInset
+        return h - inset.top - inset.bottom - (config.contentInsets?.bottom ?? 0)
+    }
+
     private func tallestHeight(section: Int, width: CGFloat, fallback: CGFloat) -> CGFloat {
         guard let s = sections[safe: section], !s.items.isEmpty else { return fallback }
         var tallest = tallestHeights[s.id] ?? 0
@@ -532,14 +570,14 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     // MARK: - Flow (collections.md, "Flow")
 
     /// True for `layout.type: "flow"`: cells hug their content, capped at the line width.
-    private var isFlow: Bool { viewModel?.component.properties.layout?.type == .flow }
+    private var isFlow: Bool { resolvedLayout?.type == .flow }
 
     /// The width of a flow line: the collection's width minus the left and
     /// right insets (nil before the collection has a width).
     private func flowLineWidth() -> CGFloat? {
         let width = collectionView.bounds.width
         guard width > 0 else { return nil }
-        let insets = viewModel?.component.properties.layout?.contentInsets
+        let insets = resolvedLayout?.contentInsets
         return max(1, width - (insets?.left ?? 0) - (insets?.right ?? 0))
     }
 
@@ -730,7 +768,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     /// from outside its own pan to a page and loads cells only for that page,
     /// so a host-driven drag (Mac pointer drag, programmatic scroll) broke.
     private var usesNativeHorizontalPaging: Bool {
-        guard let config = viewModel?.component.properties.layout, config.type == .horizontal else { return false }
+        guard let config = resolvedLayout, config.type == .horizontal else { return false }
         return config.pagingStyle == .paging
             && config.itemWidth == nil
             && config.estimatedItemWidth == nil
@@ -752,17 +790,17 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     /// A vertical feed: `pagingStyle: paging` on a plain vertical list. It
     /// pages by the item height plus spacing.
     private var usesVerticalPaging: Bool {
-        isPlainVertical && viewModel?.component.properties.layout?.pagingStyle == .paging
+        isPlainVertical && resolvedLayout?.pagingStyle == .paging
     }
 
     /// Pages or `itemHeight: "fill"` items: the page is the collection's frame.
     private var isVerticalFullFrame: Bool {
-        isPlainVertical && (usesVerticalPaging || viewModel?.component.properties.layout?.itemHeightFill == true)
+        isPlainVertical && (usesVerticalPaging || resolvedLayout?.itemHeightFill == true)
     }
 
     /// One page is exactly the frame (fill, no spacing, no insets): UIKit's own paging.
     private var usesNativeVerticalPaging: Bool {
-        guard usesVerticalPaging, let config = viewModel?.component.properties.layout else { return false }
+        guard usesVerticalPaging, let config = resolvedLayout else { return false }
         let insets = config.contentInsets
         return config.itemHeightFill && (config.itemSpacing ?? 0) == 0
             && (insets?.top ?? 0) == 0 && (insets?.bottom ?? 0) == 0
@@ -775,7 +813,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         // Not laid out yet: no pages (a page length of 1 pt would turn the
         // first offsets into page numbers and write them to the variable).
         guard bounds > 0 else { return 0 }
-        guard let config = viewModel?.component.properties.layout else { return bounds }
+        guard let config = resolvedLayout else { return bounds }
         let spacing = config.itemSpacing ?? 0
         if config.itemHeightFill {
             let insets = config.contentInsets
@@ -842,7 +880,9 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
                 let insets = config.contentInsets
                 let line = environment.container.effectiveContentSize.width - (insets?.left ?? 0) - (insets?.right ?? 0)
                 let width = config.itemWidth ?? (self.cellsSelfSizeWidth ? (config.estimatedItemWidth ?? 80) : line)
-                let height = self.tallestHeight(section: sectionIndex, width: width, fallback: config.estimatedItemHeight ?? 100)
+                let room = environment.container.effectiveContentSize.height - (insets?.bottom ?? 0)
+                let height = Self.sidewaysItemHeight(self.tallestHeight(section: sectionIndex, width: width, fallback: config.estimatedItemHeight ?? 100),
+                                                     room: room, scale: self.pixelScale)
                 self.setTallestIntrinsicHeight(height + (insets?.top ?? 0) + (insets?.bottom ?? 0))
                 let widthDimension: NSCollectionLayoutDimension = config.itemWidth.map { .absolute($0) }
                     ?? (self.cellsSelfSizeWidth ? .estimated(config.estimatedItemWidth ?? 80) : .absolute(line))
@@ -854,7 +894,10 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
                 return section
             }, configuration: layoutConfiguration)
         }
-        let itemHeight = config.itemHeight ?? 100
+        // Not above the height it scrolls in (sidewaysItemHeight): a native pager scrolls the
+        // collection view itself and keeps its height.
+        let itemHeight = usesNativeHorizontalPaging ? (config.itemHeight ?? 100)
+            : Self.sidewaysItemHeight(config.itemHeight ?? 100, room: horizontalRoom(config), scale: pixelScale)
 
         // Item width: absolute (fixed), estimated (self-sizing from data), or full width
         let widthDimension: NSCollectionLayoutDimension
@@ -956,7 +999,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     /// animated while visible, without animation while off screen.
     private func bindCurrentPageVariable() {
         guard let viewModel,
-              let config = viewModel.component.properties.layout,
+              let config = resolvedLayout,
               config.type == .horizontal || usesVerticalPaging,
               let varName = config.currentPageVariable else { return }
         if let initial = Self.pageIndex(viewModel.variableStore.getValue(name: varName)), initial > 0 {
@@ -1042,7 +1085,17 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             // Never past the content's end, so the scroll can finish.
             let maxX = collectionView.contentSize.width - width
             if maxX >= 0 { x = min(x, maxX) }
-            collectionView.setContentOffset(CGPoint(x: max(0, x), y: collectionView.contentOffset.y), animated: animated)
+            let target = CGPoint(x: max(0, x), y: collectionView.contentOffset.y)
+            if animated {
+                // As the vertical pager: UIKit dropped `setContentOffset(_:animated:)`
+                // in a list in a cell that laid out again while it ran.
+                collectionView.layer.removeAllAnimations()
+                UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState]) {
+                    self.collectionView.contentOffset = target
+                }
+            } else {
+                collectionView.setContentOffset(target, animated: false)
+            }
         } else {
             collectionView.layoutIfNeeded()
             collectionView.scrollToItem(at: IndexPath(item: clamped, section: 0), at: .centeredHorizontally, animated: animated)
@@ -1077,7 +1130,9 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             return collectionView.layoutAttributesForItem(at: indexPath)?.frame
         }
         let key = String(target.dropFirst(8))
-        guard let s = sections.firstIndex(where: { $0.key == key || $0.id == key }), s < collectionView.numberOfSections else { return nil }
+        // A group key worked out as text ("1.0") names the same section as the number 1.
+        let same = { (a: String) in a == key || (Double(a).map { n in Double(key) == n } ?? false) }
+        guard let s = sections.firstIndex(where: { same($0.key) || same($0.id) }), s < collectionView.numberOfSections else { return nil }
         collectionView.layoutIfNeeded()
         let first = IndexPath(item: 0, section: s)
         if let header = collectionView.layoutAttributesForSupplementaryElement(ofKind: UICollectionView.elementKindSectionHeader, at: first),
@@ -1125,7 +1180,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     /// collection view, or for a horizontal list laid out as an orthogonal
     /// section the scroll view UIKit embeds for it.
     private func scrollItemScroller(near frame: CGRect? = nil) -> UIScrollView? {
-        guard viewModel?.component.properties.layout?.type == .horizontal, !usesNativeHorizontalPaging else { return collectionView }
+        guard resolvedLayout?.type == .horizontal, !usesNativeHorizontalPaging else { return collectionView }
         let embedded = collectionView.subviews.compactMap { $0 as? UIScrollView }.filter { $0 !== collectionView }
         guard let frame else { return embedded.first }
         return embedded.first { $0.frame.minY - 0.5 <= frame.midY && frame.midY <= $0.frame.maxY + 0.5 } ?? embedded.first
@@ -1137,8 +1192,12 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
               collectionView.bounds.width > 0, collectionView.bounds.height > 0,
               let itemFrame = scrollItemFrame(pending.id),
               let scroller = scrollItemScroller(near: itemFrame) else { return }
-        let horizontal = viewModel.component.properties.layout?.type == .horizontal
-        let insets = viewModel.component.properties.layout?.contentInsets
+        let horizontal = resolvedLayout?.type == .horizontal
+        let insets = resolvedLayout?.contentInsets
+        let extra = spec.offset.flatMap { value -> CGFloat? in
+            if let number = Double(value) { return CGFloat(number) }
+            return viewModel.resolvePropertyToFloat(value)
+        } ?? 0
         let offset: CGFloat
         if scroller === collectionView {
             let adjusted = collectionView.adjustedContentInset
@@ -1151,7 +1210,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
                 current: horizontal ? scroller.contentOffset.x : scroller.contentOffset.y,
                 view: length, before: before, after: after,
                 lowest: -before, highest: (horizontal ? content.width : content.height) + after - length,
-                position: spec.position)
+                position: spec.position, extra: extra)
         } else {
             // Orthogonal section: UIKit's embedded scroll view sits inside the
             // section's insets (its frame) and takes the item frames of the
@@ -1165,7 +1224,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             offset = shift + Self.scrollToItemOffset(
                 start: itemFrame.minX, end: itemFrame.maxX,
                 current: scroller.contentOffset.x - shift, view: collectionView.bounds.width, before: left, after: right,
-                lowest: lowest, highest: highest, position: spec.position)
+                lowest: lowest, highest: highest, position: spec.position, extra: extra)
         }
         scrollItemPending = nil
         scrollItemPlaced = true
@@ -1186,10 +1245,12 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     /// Where a scroll view rests to show an item from `start` to `end` (along
     /// its axis, in content coordinates) at `position`. `before` / `after`:
     /// the insets kept at the two ends (`start` rests the item at `before`,
-    /// `center` centres it between them). Clamped to `lowest`...`highest`.
+    /// `center` centres it between them). `extra` (the spec's `offset`) is
+    /// added to that place; then clamped to `lowest`...`highest`.
     static func scrollToItemOffset(start: CGFloat, end: CGFloat, current: CGFloat, view: CGFloat,
                                    before: CGFloat, after: CGFloat, lowest: CGFloat, highest: CGFloat,
-                                   position: DSL.Model.Component.Collection.ScrollToItem.Position) -> CGFloat {
+                                   position: DSL.Model.Component.Collection.ScrollToItem.Position,
+                                   extra: CGFloat = 0) -> CGFloat {
         let atStart = start - before
         let atEnd = end + after - view
         let wanted: CGFloat
@@ -1198,11 +1259,11 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         case .start: wanted = atStart
         case .end: wanted = atEnd
         case .visible:
-            if atStart >= current - 0.5, atEnd <= current + 0.5 { wanted = current }
+            if atStart >= current - 0.5, atEnd <= current + 0.5 { return min(max(current, lowest), max(lowest, highest)) }
             else if atStart < current { wanted = atStart }
             else { wanted = atEnd }
         }
-        return min(max(wanted, lowest), max(lowest, highest))
+        return min(max(wanted + extra, lowest), max(lowest, highest))
     }
 
     /// Self-sizing (`scrollEnabled: false`): the height follows the content
@@ -1219,8 +1280,12 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
 
     private func syncSelfSizingHeight() {
         guard isSelfSizing, let constraint = selfSizingHeightConstraint else { return }
-        let actual = collectionView.contentSize.height + collectionView.contentInset.top + collectionView.contentInset.bottom
-        guard actual > 0, abs(actual - constraint.constant) > 0.5 else { return }
+        // Data that empties takes the list to no height (0.7.27; before, it
+        // kept its last height). An empty content size with items in the data
+        // is a layout still to come.
+        let empty = sections.allSatisfy { $0.items.isEmpty } && collectionView.contentSize.height <= 0
+        let actual = empty ? 0 : collectionView.contentSize.height + collectionView.contentInset.top + collectionView.contentInset.bottom
+        guard actual > 0 || empty, abs(actual - constraint.constant) > 0.5 else { return }
         constraint.constant = actual
         superview?.setNeedsLayout()
         remeasureEnclosingCell()
@@ -1262,6 +1327,37 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     /// Rows in the list when `loadMoreIfShort` last looked.
     private var rowsAtShortCheck: Int?
 
+    /// A list that `currentPageVariable` or `scrollToItem` places: the
+    /// placement is asked for again (applied once the list has its size).
+    private func placesFromVariables() -> Bool {
+        guard let viewModel else { return false }
+        var places = false
+        if let config = resolvedLayout, config.type == .horizontal || usesVerticalPaging,
+           let name = config.currentPageVariable,
+           let page = Self.pageIndex(viewModel.variableStore.getValue(name: name)) {
+            places = true
+            ownPageIndex = nil
+            pendingPageIndex = page
+        }
+        if viewModel.component.properties.scrollToItem != nil, let id = resolveScrollItemId() {
+            places = true
+            scrollItemTarget = id
+            scrollItemPending = (id, false)
+        }
+        if places { setNeedsLayout() }
+        return places
+    }
+
+    /// A page or item asked for before the list had its size (a list in a
+    /// cell or header, 0.7.27): placed once it has one.
+    private func applyPendingPlacements() {
+        if pendingPageIndex != nil {
+            collectionView.layoutIfNeeded()
+            applyPendingPage(animated: false)
+        }
+        if scrollItemPending != nil { applyPendingScrollToItem() }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         loadMoreIfShort()
@@ -1287,7 +1383,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     /// the page that was showing. Called from the collection view's layout
     /// pass, before it lays out for the new height.
     private func frameHeightDidChange(from previous: CGFloat, to height: CGFloat) {
-        guard isPlainVertical, height > 0, let config = viewModel?.component.properties.layout, config.itemHeightFill else { return }
+        guard isPlainVertical, height > 0, let config = resolvedLayout, config.itemHeightFill else { return }
         // The first height: nothing was measured against another one unless
         // the layout already has content.
         guard previous > 0 || collectionView.collectionViewLayout.collectionViewContentSize.height > 0 else { return }
@@ -1362,6 +1458,8 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
                 }
             }
             if scroller.showsHorizontalScrollIndicator != shows { scroller.showsHorizontalScrollIndicator = shows }
+            // UIKit's scroll view of a horizontal section clips like the collection view.
+            if scroller.clipsToBounds != collectionView.clipsToBounds { scroller.clipsToBounds = collectionView.clipsToBounds }
             // A vertical drag that starts on a horizontal section goes to the list (0.7.27).
             SidewaysPanGate.install(on: scroller)
             if scroller.showsVerticalScrollIndicator { scroller.showsVerticalScrollIndicator = false }
@@ -1372,7 +1470,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     /// page, so the first scroll the user makes is a change from there.
     private func recordRestingPageIfNeeded() {
         guard ownPageIndex == nil, pendingPageIndex == nil,
-              viewModel?.component.properties.layout?.currentPageVariable != nil,
+              resolvedLayout?.currentPageVariable != nil,
               collectionView.bounds.width > 0,
               collectionView.numberOfSections > 0,
               collectionView.numberOfItems(inSection: 0) > 0 else { return }
@@ -1385,7 +1483,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     /// the offset along the paging axis (from the first page), `pageLength`
     /// the distance between pages.
     private func handlePageChange(position: CGFloat, pageLength: CGFloat) {
-        guard let config = viewModel?.component.properties.layout,
+        guard let config = resolvedLayout,
               let varName = config.currentPageVariable,
               pageLength > 0 else { return }
 
@@ -1499,7 +1597,62 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     func sectionLayout(at index: Int) -> DSL.Model.Component.Collection.Layout? {
         guard let viewModel else { return nil }
         let properties = viewModel.component.properties
-        return viewModel.currentSections[safe: index]?.entry(in: properties.sectionLayouts) ?? properties.defaultSectionLayout
+        return resolve(viewModel.currentSections[safe: index]?.entry(in: properties.sectionLayouts) ?? properties.defaultSectionLayout)
+    }
+
+    // MARK: - Layout expressions (0.7.27)
+
+    /// The collection's layout with its expressions worked out now.
+    var resolvedLayout: DSL.Model.Component.Collection.Layout? { resolve(viewModel?.component.properties.layout) }
+
+    /// `contentInsets` sides, `itemWidth` and `itemHeight` given as
+    /// expressions, as numbers now (0 for a side, no size, when one gives no number).
+    func resolve(_ layout: DSL.Model.Component.Collection.Layout?) -> DSL.Model.Component.Collection.Layout? {
+        guard var layout, layout.hasExpressions, let viewModel else { return layout }
+        func number(_ e: String) -> CGFloat? { viewModel.resolvePropertyToFloat(e).map { CGFloat($0) } }
+        if var insets = layout.contentInsets, !insets.expressions.isEmpty {
+            if let e = insets.expressions["top"] { insets.top = number(e) ?? 0 }
+            if let e = insets.expressions["left"] { insets.left = number(e) ?? 0 }
+            if let e = insets.expressions["bottom"] { insets.bottom = number(e) ?? 0 }
+            if let e = insets.expressions["right"] { insets.right = number(e) ?? 0 }
+            insets.expressions = [:]
+            layout.contentInsets = insets
+        }
+        if let e = layout.itemWidthValue?.expression { layout.itemWidthValue = number(e).map { .points($0) } }
+        if let e = layout.itemHeightValue?.expression { layout.itemHeightValue = number(e).map { .points($0) } }
+        return layout
+    }
+
+    /// What the layout expressions give now, to notice a change.
+    private var layoutExpressionValues: String {
+        guard let props = viewModel?.component.properties else { return "" }
+        let all = [props.layout, props.defaultSectionLayout] + (props.sectionLayouts.map { Array($0.values) } ?? [])
+        return all.compactMap { $0 }.filter(\.hasExpressions).map { layout -> String in
+            let r = resolve(layout)
+            let i = r?.contentInsets
+            return "\(i?.top ?? -1),\(i?.left ?? -1),\(i?.bottom ?? -1),\(i?.right ?? -1),\(r?.itemWidth ?? -1),\(r?.itemHeight ?? -1)"
+        }.joined(separator: ";")
+    }
+
+    private var lastLayoutExpressionValues: String?
+
+    /// A change of the values the layout expressions give lays the list out again.
+    private func bindLayoutExpressions() {
+        guard let viewModel else { return }
+        let props = viewModel.component.properties
+        let any = ([props.layout, props.defaultSectionLayout] + (props.sectionLayouts.map { Array($0.values) } ?? [])).contains { $0?.hasExpressions == true }
+        guard any else { return }
+        lastLayoutExpressionValues = layoutExpressionValues
+        viewModel.variableStore.anyVariableChanged
+            .receiveOnMain()
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let now = self.layoutExpressionValues
+                guard now != self.lastLayoutExpressionValues else { return }
+                self.lastLayoutExpressionValues = now
+                self.configureLayout()
+            }
+            .store(in: &cancellables)
     }
 
     /// Whether the section's cells take the width of their content: the collection's own horizontal
@@ -1647,6 +1800,9 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             resolvedHeight = tallestHeight(section: sectionIndex, width: measureWidth, fallback: config.estimatedItemHeight ?? 160)
         }
 
+        // A horizontal section scrolls in a scroll view as tall as its group: down to the pixel,
+        // so its content cannot end a fraction above it (sidewaysItemHeight).
+        resolvedHeight = Self.sidewaysItemHeight(resolvedHeight, room: nil, scale: pixelScale)
         let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: width, heightDimension: .absolute(resolvedHeight)))
 
         let rows = config.rows ?? 1
@@ -1904,7 +2060,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
                 // Self-sizing: set estimated height before reloadData so the collection view
                 // gets a non-zero frame on the first layout pass (needed to compute contentSize).
                 if self.isSelfSizing {
-                    let layoutConfig = self.viewModel?.component.properties.layout
+                    let layoutConfig = self.resolvedLayout
                     let itemCount = newSections.reduce(0) { $0 + $1.items.count }
                     let estimatedItemHeight: CGFloat = layoutConfig?.itemHeight ?? layoutConfig?.estimatedItemHeight ?? 44
                     let isGrid = layoutConfig?.type == .grid || layoutConfig?.type == .masonry
@@ -2048,7 +2204,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     /// The surface that actually scrolls: a horizontal shelf scrolls inside the
     /// compositional layout's orthogonal section scroller, not the collection view.
     private var primaryScrollView: UIScrollView? {
-        let isHorizontal = viewModel?.component.properties.layout?.type == .horizontal
+        let isHorizontal = resolvedLayout?.type == .horizontal
         guard isHorizontal, !usesNativeHorizontalPaging else { return collectionView }
         // UIKit embeds one scroll view per orthogonal section as a direct subview.
         return collectionView.subviews.lazy.compactMap { $0 as? UIScrollView }.first
@@ -2343,7 +2499,7 @@ extension CCollectionView: UICollectionViewDataSource {
         cell.flowSizing = isFlow
             ? CCollectionCell.FlowSizing(
                 lineWidth: { [weak self] in self?.flowLineWidth() },
-                fixedHeight: viewModel.component.properties.layout?.itemHeight
+                fixedHeight: resolvedLayout?.itemHeight
             )
             : nil
         cell.rowAlignment = tallestAlignment(section: indexPath.section)
@@ -2720,9 +2876,12 @@ extension CCollectionView: UICollectionViewDelegate {
         }
         // Offset is adjusted for contentInset so it reads 0 at the rest position.
         if let outputVar = viewModel?.component.properties.scrollOffsetVariable {
-            let isHorizontal = viewModel?.component.properties.layout?.type == .horizontal
+            let isHorizontal = resolvedLayout?.type == .horizontal
             let rawOffset = isHorizontal ? scrollView.contentOffset.x : scrollView.contentOffset.y
-            let inset = isHorizontal ? scrollView.contentInset.left : scrollView.contentInset.top
+            // The adjusted inset: a list under the status bar rests at minus
+            // the safe area as well as its own inset (0.7.27; before, the
+            // value read minus the top safe area at rest).
+            let inset = isHorizontal ? scrollView.adjustedContentInset.left : scrollView.adjustedContentInset.top
             let offset = rawOffset + inset
             try? viewModel?.variableStore.setValue(name: outputVar, value: offset)
         }
@@ -2733,7 +2892,7 @@ extension CCollectionView: UICollectionViewDelegate {
     /// A query's page that does not fill the list leaves nothing to scroll, so the next one is
     /// asked for when the rows are in. Once for each number of rows: a failed page is not asked for again and again.
     private func loadMoreIfShort() {
-        guard viewModel?.isFedByQuery == true, viewModel?.component.properties.layout?.type != .horizontal else { return }
+        guard viewModel?.isFedByQuery == true, resolvedLayout?.type != .horizontal else { return }
         let count = (0..<collectionView.numberOfSections).reduce(0) { $0 + collectionView.numberOfItems(inSection: $1) }
         guard count != rowsAtShortCheck else { return }
         rowsAtShortCheck = count
@@ -2770,6 +2929,10 @@ extension CCollectionView: NestedScrollStateRestorable {
     var nestedScrollOffset: CGPoint? { primaryScrollView?.contentOffset }
 
     func restoreNestedScrollOffset(_ offset: CGPoint?) {
+        // A list placed by a variable (a page, `scrollToItem`) is placed by it
+        // again: a saved offset (or the rest position when none) would undo
+        // it (0.7.27; before, a list in a cell opened at its start).
+        if placesFromVariables() { return }
         // Apply now (same-shape data: the layout is already valid), then once more
         // after the reparent-triggered sections delivery, which `bindSections`
         // receives on a later main-queue turn and may reload / resize the content.
@@ -2866,7 +3029,20 @@ final class App8CollectionView: UICollectionView {
     override var isDragging: Bool { scrollGestureForTesting?.dragging ?? super.isDragging }
     override var isDecelerating: Bool { scrollGestureForTesting?.decelerating ?? super.isDecelerating }
 
+    /// Called after a layout pass in which the frame's size changed: a list
+    /// in a cell gets its size from the cell's layout, after its own pass.
+    var onSizeChange: (() -> Void)?
+    private var lastLayoutSize: CGSize = .zero
+
     override func layoutSubviews() {
+        defer {
+            if bounds.size != lastLayoutSize {
+                lastLayoutSize = bounds.size
+                if bounds.width > 0, bounds.height > 0, let onSizeChange {
+                    DispatchQueue.main.async(execute: onSizeChange)
+                }
+            }
+        }
         let height = bounds.height
         if abs(height - lastLayoutHeight) > 0.01 {
             let previous = lastLayoutHeight

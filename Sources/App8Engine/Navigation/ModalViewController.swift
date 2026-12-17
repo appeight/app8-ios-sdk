@@ -74,6 +74,7 @@ final class ModalViewController: UIViewController {
 
     /// The modal's top screen decides (its `userInterfaceStyle`) when full screen.
     override var childForStatusBarStyle: UIViewController? { navController }
+    override var childForStatusBarHidden: UIViewController? { navController }
 
     override func viewDidLoad() {
         super.viewDidLoad()

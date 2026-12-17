@@ -35,11 +35,13 @@ enum SystemActions {
         case url(URL)
         case text(String)
         case image(String)
+        /// A `video://` reference of this app (photos.md, "Videos").
+        case video(String)
     }
 
-    /// `share.items` resolved: each `{ url }`, `{ text }` or `{ image }` with a
-    /// value, in order. An item with an empty value, or a link that is not a
-    /// URL, is left out.
+    /// `share.items` resolved: each `{ url }`, `{ text }`, `{ image }` or `{ video }`
+    /// with a value, in order. An item with an empty value, a link that is not a
+    /// URL, or a video that is not a `video://` reference is left out.
     static func shareItems(_ raw: Any?) -> [ShareItem] {
         guard let list = raw as? [Any] else { return [] }
         return list.compactMap { element in
@@ -52,6 +54,9 @@ enum SystemActions {
             }
             if let image = item["image"] as? String, !image.isEmpty {
                 return .image(image)
+            }
+            if let video = item["video"] as? String, VideoStore.videoId(video) != nil {
+                return .video(video)
             }
             return nil
         }
@@ -147,12 +152,15 @@ extension CBaseViewModel {
         let onCancel = action.onCancel?.actions ?? []
         let loader = service.imageLoader
         let dataSource = service.dataSource
+        let appId = service.context.persistenceId
         Task { @MainActor [weak self] in
             var activityItems: [Any] = []
             for item in items {
                 switch item {
                 case .url(let url): activityItems.append(url)
                 case .text(let text): activityItems.append(text)
+                case .video(let ref):
+                    if let id = VideoStore.videoId(ref), let file = VideoStore.fileURL(appId: appId, id: id) { activityItems.append(file) }
                 case .image(let source):
                     if source.hasPrefix("http://") || source.hasPrefix("https://") {
                         if let image = await loader.loadImage(urlString: source) { activityItems.append(image) }

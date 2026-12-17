@@ -34,6 +34,7 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
 
     /// The top screen decides the status bar style (its `userInterfaceStyle`).
     override var childForStatusBarStyle: UIViewController? { navController ?? tabBarScreenController }
+    override var childForStatusBarHidden: UIViewController? { navController ?? tabBarScreenController }
 
     override func viewDidLoad() {
         super.viewDidLoad()

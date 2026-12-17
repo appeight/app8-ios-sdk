@@ -86,7 +86,7 @@ final class WeekStartTests: XCTestCase {
 
     func testInvalidInputIsNullAndArityThrows() throws {
         XCTAssertNil(try eval("{{startOfWeek('soon')}}", locale: "de_AT"))
-        XCTAssertNil(try eval("{{weekdayIndex(5)}}", locale: "de_AT"))
+        XCTAssertNil(try eval("{{weekdayIndex(true)}}", locale: "de_AT"), "a boolean is not a date (a number is milliseconds since 0.7.27)")
         XCTAssertThrowsError(try eval("{{startOfWeek()}}", locale: "de_AT"))
         XCTAssertThrowsError(try eval("{{weekdayIndex('2026-11-25', 1)}}", locale: "de_AT"))
     }

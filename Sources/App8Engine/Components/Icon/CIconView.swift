@@ -136,7 +136,8 @@ class CIconView: App8BaseView<DSL.Model.Component.Icon.C>, CViewProtocol {
     ) {
         super.applyStyle(style, animated: animated, duration: duration, options: options, useSpring: useSpring)
         applyBaseStyle(style, animated: animated, duration: duration, options: options, useSpring: useSpring)
-        imageView.clipsToBounds = true
+        // A shadow is drawn outside the image's bounds: no clipping with one.
+        imageView.clipsToBounds = viewModel?.currentProperties.shadow?.layer == nil
         imageView.contentMode = style?.contentMode?.ui ?? .center
 
         guard !(viewModel?.service.context.layoutMode.isEnabled == true) else { return }
@@ -183,6 +184,8 @@ class CIconView: App8BaseView<DSL.Model.Component.Icon.C>, CViewProtocol {
         // currentProperties gives state-overridden values.
         let props = viewModel.currentProperties
 
+        DSL.Model.Style.GlyphShadow.apply(props.shadow?.layer, to: imageView.layer)
+        if props.shadow?.layer != nil { imageView.clipsToBounds = false }
         backgroundColorAnimation = props.backgroundColor?.animation?.inlineOrNil
         tintColorAnimation = props.tintColor?.animation?.inlineOrNil
 

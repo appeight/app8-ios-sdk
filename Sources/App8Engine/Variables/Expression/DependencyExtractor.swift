@@ -14,6 +14,15 @@ public final class DependencyExtractor: Sendable {
     /// expressions (and computed variables) re-evaluate then.
     public static let clockDependency = "$now"
 
+    /// Pseudo-variable of the readers of the calendar day only (`today()`, `daysUntil`,
+    /// `ageInYears`): signalled only when the day, time zone or locale has changed.
+    public static let dayDependency = "$today"
+
+    /// Functions that read the current time, to the second.
+    static let timeFunctions: Set<String> = ["now", "timeAgo"]
+    /// Functions that read the current calendar day only.
+    static let dayFunctions: Set<String> = ["today", "daysUntil", "ageInYears"]
+
     /// Extract all variable names referenced in an expression
     public func extractDependencies(from node: ExpressionNode) -> Set<String> {
         var dependencies = Set<String>()
@@ -34,8 +43,10 @@ public final class DependencyExtractor: Sendable {
             extractDependenciesRecursive(from: operand, into: &dependencies)
 
         case .functionCall(let name, let arguments):
-            if name == "now" || name == "today" {
+            if Self.timeFunctions.contains(name) {
                 dependencies.insert(Self.clockDependency)
+            } else if Self.dayFunctions.contains(name) {
+                dependencies.insert(Self.dayDependency)
             }
             let higherOrderFunctions: Set<String> = ["filter", "map", "find", "first"]
             if higherOrderFunctions.contains(name), arguments.count >= 2 {

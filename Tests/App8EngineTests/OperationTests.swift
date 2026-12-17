@@ -56,13 +56,23 @@ final class OperationTests: XCTestCase {
         }
     }
 
+    private static let failing: (URLRequest) -> (Int, [String: String], Data) = { _ in (500, [:], Data()) }
+
+    /// Three pages of two items, `p<page>-<n>`.
+    private static let threePages: (URLRequest) -> (Int, [String: String], Data) = { _ in
+        let cursor = OperationTests.body(URLRequest(url: URL(string: "https://x")!))["cursor"] as? String
+        let page = cursor.map { Int($0.dropFirst()) ?? 0 } ?? 0
+        let next = page < 2 ? #""c\#(page + 1)""# : "null"
+        return (200, [:], Data(#"{"items":[{"id":"p\#(page)-0","muted":false},{"id":"p\#(page)-1","muted":false}],"cursor":\#(next)}"#.utf8))
+    }
+
     nonisolated private static func body(_ request: URLRequest) -> [String: Any] {
         let data = StubURLProtocol.sentBodies.last.flatMap { $0 } ?? Data()
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
 
     /// The short list asks for more by itself only with `paging`.
-    private func render(load: String = "auto", errorState: Bool = true, paging: Bool = false, debounce: Double? = nil) throws {
+    private func render(load: String = "auto", errorState: Bool = true, paging: Bool = false, debounce: Double? = nil, queryExtra: String = "") throws {
         harness = RenderHarness(dataSource: OpenDataSource())
         harness.service.context.urlSession = StubURLProtocol.session()
         harness.service.operations.define(try JSONDecoder().decode([String: DSL.Model.Operation].self, from: Data(Self.operations.utf8)))
@@ -73,7 +83,7 @@ final class OperationTests: XCTestCase {
             "variables": {
               "team": { "type": "string", "initialValue": "a" },
               "outcome": { "type": "string", "initialValue": "" },
-              "members": { "type": "object", "query": { "operation": "listMembers", "params": { "team": "{{team}}" }, "load": "\(load)"\(debounce.map { ", \"debounce\": \($0)" } ?? "") } }
+              "members": { "type": "object", "query": { "operation": "listMembers", "params": { "team": "{{team}}" }, "load": "\(load)"\(debounce.map { ", \"debounce\": \($0)" } ?? "")\(queryExtra) } }
             },
             "layout": { "width": 390, "height": 844 },
             "children": [ { "id": "list", "type": "collection", "content": {
@@ -114,6 +124,71 @@ final class OperationTests: XCTestCase {
         XCTAssertEqual(sent["limit"] as? Int, 2)
         XCTAssertEqual(sent["page"] as? Int, 0)
         XCTAssertTrue(sent["cursor"] is NSNull, "a first page has no cursor, not the expression's text")
+    }
+
+    /// operations.md, "Pages": three pages in order, a change of an item on page 2 shows in the
+    /// page and in `data`, a refresh starts again with one page.
+    func testPagesComeInOrderFollowItemChangesAndARefreshStartsWithOne() throws {
+        StubURLProtocol.handler = Self.threePages
+        try render()
+        XCTAssertEqual((query["pages"] as? [Any])?.count, 0, "no pages before the first answer")
+        defer { StubURLProtocol.handler = Self.pages }
+        waitFor("loaded") { status == "loaded" }
+        try run(#"{ "type": "loadMore", "variableName": "members" }"#)
+        waitFor("page 2") { (query["pages"] as? [Any])?.count == 2 }
+        try run(#"{ "type": "loadMore", "variableName": "members" }"#)
+        waitFor("page 3") { (query["pages"] as? [Any])?.count == 3 }
+        func pages() -> [[String: Any]] { query["pages"] as? [[String: Any]] ?? [] }
+        func pageIds() -> [[String]] { pages().map { ($0["items"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String } } }
+        XCTAssertEqual(pageIds(), [["p0-0", "p0-1"], ["p1-0", "p1-1"], ["p2-0", "p2-1"]])
+        XCTAssertEqual(pages().map { $0["index"] as? Int }, [0, 1, 2])
+        XCTAssertEqual(pages().map { $0["isLast"] as? Bool }, [false, false, true])
+        XCTAssertEqual(ids(), ["p0-0", "p0-1", "p1-0", "p1-1", "p2-0", "p2-1"], "data joins the pages")
+
+        try run(#"{ "type": "patchArrayItem", "variableName": "members", "matchBy": "id", "value": "p1-1", "set": { "muted": true } }"#)
+        let page2 = try XCTUnwrap(pages().dropFirst().first?["items"] as? [[String: Any]])
+        XCTAssertEqual(page2.last?["muted"] as? Bool, true, "the change shows on its page")
+        let data = try XCTUnwrap(query["data"] as? [[String: Any]])
+        XCTAssertEqual(data.first { $0["id"] as? String == "p1-1" }?["muted"] as? Bool, true, "and in data")
+        try run(#"{ "type": "removeArrayItem", "variableName": "members", "matchBy": "id", "value": "p1-0" }"#)
+        try run(#"{ "type": "appendToArray", "variableName": "members", "value": { "id": "local", "muted": false } }"#)
+        XCTAssertEqual(pageIds(), [["p0-0", "p0-1"], ["p1-1"], ["p2-0", "p2-1", "local"]])
+
+        try run(#"{ "type": "reloadQuery", "variableName": "members" }"#)
+        waitFor("refreshed") { pages().count == 1 && query["isRefreshing"] as? Bool == false }
+        XCTAssertEqual(pageIds(), [["p0-0", "p0-1"]])
+        XCTAssertEqual(pages().first?["isLast"] as? Bool, false)
+        XCTAssertEqual(ids(), ["p0-0", "p0-1"])
+    }
+
+    /// operations.md, "Query callbacks": they run once the variable holds the answer, with
+    /// `result`, `isFirst` and `reason`; a reload from them is refused; a dropped answer runs nothing.
+    func testQueryCallbacksRunAfterTheAnswerAndAReloadFromThemIsRefused() throws {
+        try render(queryExtra: #"""
+        , "onSuccess": [
+            { "type": "updateVariable", "variableName": "outcome", "value": "{{outcome}}|{{reason}}:{{isFirst}}:{{length(result)}}:{{length(members.data)}}" },
+            { "type": "reloadQuery", "variableName": "members" } ],
+          "onError": { "type": "updateVariable", "variableName": "outcome", "value": "{{outcome}}|error:{{reason}}:{{response.status}}" }
+        """#)
+        func outcome() -> String { root.variableStore.getValue(name: "outcome") as? String ?? "" }
+        waitFor("first answer") { !outcome().isEmpty }
+        XCTAssertEqual(outcome(), "|load:true:2:2", "the variable holds the answer when onSuccess runs")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(StubURLProtocol.sent.count, 1, "the reload from onSuccess sent nothing")
+
+        try run(#"{ "type": "loadMore", "variableName": "members" }"#)
+        waitFor("page") { outcome().contains("page") }
+        XCTAssertEqual(outcome(), "|load:true:2:2|page:false:2:3")
+
+        try root.variableStore.setValue(name: "team", value: "b")
+        waitFor("params") { outcome().contains("params") }
+        XCTAssertEqual(outcome(), "|load:true:2:2|page:false:2:3|params:false:2:2")
+
+        StubURLProtocol.handler = Self.failing
+        defer { StubURLProtocol.handler = Self.pages }
+        try run(#"{ "type": "reloadQuery", "variableName": "members" }"#)
+        waitFor("error") { outcome().contains("error") }
+        XCTAssertTrue(outcome().hasSuffix("|error:refresh:500"), outcome())
     }
 
     func testLoadMoreAppendsOnceAndSkipsRepeatedItems() throws {

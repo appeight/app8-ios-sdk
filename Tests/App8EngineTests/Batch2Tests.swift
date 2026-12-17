@@ -85,6 +85,23 @@ final class Batch2Tests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(labelFrame("r22", in: harness)).minY, top, accuracy: 1)
     }
 
+    /// `offset` (0.7.27): added to the resting place, then held in range.
+    func testScrollToItemOffsetMovesFurther() throws {
+        typealias C = CCollectionView
+        XCTAssertEqual(C.scrollToItemOffset(start: 456, end: 536, current: 0, view: 390, before: 16, after: 16, lowest: 0, highest: 520, position: .start, extra: 30), 470)
+        XCTAssertEqual(C.scrollToItemOffset(start: 456, end: 536, current: 0, view: 390, before: 16, after: 16, lowest: 0, highest: 520, position: .start, extra: 200), 520, "held within the range")
+        XCTAssertEqual(C.scrollToItemOffset(start: 16, end: 96, current: 0, view: 390, before: 16, after: 16, lowest: 0, highest: 520, position: .start, extra: -40), 0)
+        let harness = RenderHarness()
+        let store = try store(count: 30, prefix: "r", selected: "r20")
+        try store.defineVariable(name: "gap", definition: VariableDefinition(type: .number, initialValue: 30))
+        try render(Self.list(horizontal: false, count: 30, scroll: #"{ "id": "{{sel}}", "position": "start", "offset": "{{gap}}", "animated": false }"#), store: store, harness: harness)
+        harness.drain(0.3)
+        let top = try XCTUnwrap(all(harness.superview).compactMap { $0 as? UICollectionView }.first).adjustedContentInset.top
+        XCTAssertEqual(try XCTUnwrap(labelFrame("r20", in: harness)).minY, top - 30, accuracy: 1, "30 further than the top inset")
+        let spec = try JSONDecoder().decode(DSL.Model.Component.Collection.ScrollToItem.self, from: Data(#"{ "id": "a", "offset": -12 }"#.utf8))
+        XCTAssertEqual(spec.offset.flatMap(Double.init), -12)
+    }
+
     func testScrollToItemVisibleMovesTheLeast() throws {
         let harness = RenderHarness()
         let store = try store(count: 30, prefix: "r", selected: "r2")

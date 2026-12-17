@@ -21,9 +21,13 @@ enum InlineSymbols {
         /// Space between the symbol and a character it touches, in em of
         /// the font size at its position.
         let spacing: CGFloat
+        /// `align: "baseline"` (0.7.27): placed as UIKit places an image
+        /// attachment with zero bounds, not centred on the cap height.
+        let baseline: Bool
 
         init(name: String, at: Int? = nil, scale: CGFloat = 1, color: UIColor? = nil, weight: UIImage.SymbolWeight? = nil,
-             spacing: CGFloat = InlineSymbols.defaultSpacing) {
+             spacing: CGFloat = InlineSymbols.defaultSpacing, baseline: Bool = false) {
+            self.baseline = baseline
             self.name = name
             self.at = at
             self.scale = scale
@@ -36,6 +40,10 @@ enum InlineSymbols {
     /// U+2060 WORD JOINER: no line break between a symbol and the word it
     /// touches. Default-ignorable, so it draws nothing and has no width.
     static let wordJoiner = "\u{2060}"
+
+    /// The font a UILabel gives a character that has none: an `align:
+    /// "baseline"` attachment's, as in a native label.
+    static let nativeAttachmentFont = UIFont.systemFont(ofSize: 17)
 
     /// The default space between a symbol and a character it touches, in em.
     static let defaultSpacing: CGFloat = 0.25
@@ -107,14 +115,29 @@ enum InlineSymbols {
                 } else if touchesAfter {
                     after = symbol.spacing * fontSize
                 }
-                return attachment(for: symbol, attributes: attributes, defaultColor: defaultColor, trailing: max(0, after + baseKern), cache: cache)
+                // `baseline`: UIKit's own attachment, so the letter spacing
+                // of the text does not reach it (its character has no kern).
+                let kernAfter = symbol.baseline ? 0 : baseKern
+                return attachment(for: symbol, attributes: attributes, defaultColor: defaultColor, trailing: max(0, after + kernAfter), cache: cache)
                     .map { (symbol, $0) }
             }
             guard !drawn.isEmpty else { continue }
             let joiner = NSAttributedString(string: wordJoiner, attributes: attributes)
             let group = NSMutableAttributedString()
-            if touchesBefore { group.append(joiner) }
-            for (i, (_, attachment)) in drawn.enumerated() {
+            // `align: "baseline"` symbols are what NSAttributedString(attachment:)
+            // gives in a UILabel: a U+FFFC with the attachment, no kern or
+            // paragraph style of its own and no word joiners around it. A
+            // UILabel draws a character without a font in its default font
+            // (the system font at 17 pt), not the text's: that font is set
+            // here, so the label's own `font` (the style's) does not fill it.
+            if touchesBefore, !drawn[0].0.baseline { group.append(joiner) }
+            for (i, (symbol, attachment)) in drawn.enumerated() {
+                if symbol.baseline {
+                    let native = NSMutableAttributedString(attachment: attachment)
+                    native.addAttribute(.font, value: nativeAttachmentFont, range: NSRange(location: 0, length: native.length))
+                    group.append(native)
+                    continue
+                }
                 var attrs = attributes
                 attrs[.attachment] = attachment
                 // The attachment is not text: no decoration under it, and its
@@ -122,10 +145,10 @@ enum InlineSymbols {
                 attrs[.underlineStyle] = nil
                 attrs[.strikethroughStyle] = nil
                 attrs[.kern] = nil
-                if i > 0 { group.append(joiner) }
+                if i > 0, !drawn[i - 1].0.baseline { group.append(joiner) }
                 group.append(NSAttributedString(string: "\u{FFFC}", attributes: attrs))
             }
-            if touchesAfter { group.append(joiner) }
+            if touchesAfter, !drawn[drawn.count - 1].0.baseline { group.append(joiner) }
             // The left spacing: after the character the first symbol touches.
             if touchesBefore, drawn[0].0.spacing != 0 {
                 let previous = string.rangeOfComposedCharacterSequence(at: offset - 1)
@@ -156,12 +179,28 @@ enum InlineSymbols {
         let color = symbol.color ?? (attributes[.foregroundColor] as? UIColor) ?? defaultColor
         let weight = symbol.weight ?? font.inlineSymbolWeight
         let pointSize = max(0.5, font.pointSize * max(0, symbol.scale))
-        let key = "\(symbol.name)|\(pointSize)|\(weight.rawValue)|\(font.capHeight)|\(color.inlineSymbolKey)|\(trailing)"
+        let key = "\(symbol.name)|\(pointSize)|\(weight.rawValue)|\(font.capHeight)|\(color.inlineSymbolKey)|\(trailing)|\(symbol.baseline)"
         func make() -> NSTextAttachment? {
             let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
             guard let image = UIImage(systemName: symbol.name, withConfiguration: config) else { return nil }
             let attachment = NSTextAttachment()
             let tinted = image.withTintColor(color, renderingMode: .alwaysOriginal)
+            if symbol.baseline {
+                // UIKit's own placement: no bounds, so TextKit sizes and
+                // places the image from its size, baseline offset and
+                // alignment insets. Spacing after it widens the image on the
+                // right, keeping the baseline and insets.
+                guard trailing > 0.01 else { return NSTextAttachment(image: tinted) }
+                let format = UIGraphicsImageRendererFormat.preferred()
+                format.opaque = false
+                let size = CGSize(width: image.size.width + trailing, height: image.size.height)
+                var padded = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                    tinted.draw(in: CGRect(origin: .zero, size: image.size))
+                }
+                padded = padded.withAlignmentRectInsets(image.alignmentRectInsets)
+                if let offset = image.baselineOffsetFromBottom { padded = padded.withBaselineOffset(fromBottom: offset) }
+                return NSTextAttachment(image: padded)
+            }
             var bounds = centredBounds(imageSize: image.size, capHeight: font.capHeight)
             if trailing > 0.01 {
                 // The symbol on the left of a wider, transparent image.

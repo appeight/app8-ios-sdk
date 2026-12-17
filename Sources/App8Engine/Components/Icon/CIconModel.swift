@@ -47,6 +47,8 @@ extension DSL.Model.Component.Icon {
         let tintColor: DSL.Model.AnimatedValue<String>?
         /// Dynamic visibility — supports expressions like "{{!isChecked}}"
         let isHidden: String?
+        /// A shadow that follows the symbol or image's shape (styles.md, Text shadow). Since 0.7.27.
+        var shadow: DSL.Model.Style.GlyphShadow?
 
         init(type: `Type`, model: `Type`.Model, backgroundColor: DSL.Model.AnimatedValue<String>? = nil, tintColor: DSL.Model.AnimatedValue<String>? = nil, isHidden: String? = nil) {
             self.type = type
@@ -57,7 +59,7 @@ extension DSL.Model.Component.Icon {
         }
 
         enum CodingKeys: String, CodingKey {
-            case type, backgroundColor, tintColor, isHidden
+            case type, backgroundColor, tintColor, isHidden, shadow
         }
 
         init(from decoder: any Decoder) throws {
@@ -66,6 +68,7 @@ extension DSL.Model.Component.Icon {
             self.backgroundColor = try container.decodeIfPresent(DSL.Model.AnimatedValue<String>.self, forKey: .backgroundColor)
             self.tintColor = try container.decodeIfPresent(DSL.Model.AnimatedValue<String>.self, forKey: .tintColor)
             self.isHidden = container.decodeFlagIfPresent(forKey: .isHidden)
+            self.shadow = (try? container.decodeIfPresent(DSL.Model.Style.GlyphShadow.self, forKey: .shadow)).flatMap { $0 }
             switch self.type {
             case .symbol:
                 self.model = .symbol(try Symbol(from: decoder))

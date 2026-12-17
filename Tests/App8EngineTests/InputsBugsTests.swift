@@ -144,8 +144,10 @@ final class InputsBugsTests: XCTestCase {
         let root = try form(h)
         let field = try XCTUnwrap(all(root).compactMap { $0 as? UITextField }.first)
         type(h, field, "Later")
-        h.drain(0.15)
         let vm = try XCTUnwrap(h.viewModel("page", as: CViewModel.self))
+        // Waits for the write instead of a fixed time: a busy Mac runs the delayed write later.
+        let deadline = Date().addingTimeInterval(3)
+        while vm.variableStore.getValue(name: "title") as? String != "Later", Date() < deadline { h.drain(0.02) }
         XCTAssertEqual(vm.variableStore.getValue(name: "title") as? String, "Later")
     }
 

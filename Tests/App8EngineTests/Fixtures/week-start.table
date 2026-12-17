@@ -52,7 +52,7 @@
     { "locale": "de-AT", "expression": "{{startOfWeek('soon')}}", "expected": null },
     { "locale": "de-AT", "expression": "{{weekdayIndex('2026-13-01')}}", "expected": null },
     { "locale": "en-US", "expression": "{{startOfWeek(nothing)}}", "expected": null },
-    { "locale": "en-US", "expression": "{{weekdayIndex(20261125)}}", "expected": null },
+    { "locale": "en-US", "expression": "{{weekdayIndex(true)}}", "expected": null },
     { "locale": "en-US", "expression": "{{startOfWeek('bad') == null ? 'n/a' : 'ok'}}", "expected": "n/a" }
   ]
 }

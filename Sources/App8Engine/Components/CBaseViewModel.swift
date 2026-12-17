@@ -96,7 +96,6 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
     /// service is gone (a field ending editing as its screen pops, the keyboard
     /// going down) check it before they reach `service`.
     private weak var weakService: ComponentService?
-    var serviceIsAlive: Bool { weakService != nil }
 
     /// Whether `service` is still there, for work that runs after an async hop:
     /// `service` is unowned, and a screen's service can go before a view
@@ -445,7 +444,13 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             // After every variable exists: the params may read them.
             for (name, definition) in variables {
                 guard let query = definition.query else { continue }
-                service.queries.start(name: name, definition: query, store: variableStore)
+                let path = componentPath, logger = service.context.logger
+                service.queries.start(name: name, definition: query, store: variableStore, runCallbacks: { [weak self] actions, names in
+                    // Only while the screen lives (operations.md, "Query callbacks").
+                    guard let self, self.serviceLiveness()() else { return }
+                    let context = names.reduce(self.getVariableContext()) { $0.overlaying($1.key, value: $1.value) }
+                    for action in actions { self.executeAction(action, context: context, store: self.variableStore) }
+                }, log: { [weak logger] in logger?.warning("query.callbackLoop: \($0). componentPath='\(path)'") })
             }
             // `reloadDatasource` refreshes these later.
             for (name, definition) in datasourceSources {
@@ -1437,6 +1442,8 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         case .capturePhoto:
             runCapturePhoto(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
 
+        case .captureVideo:
+            runCaptureVideo(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
         case .deletePhoto:
             runDeletePhoto(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()))
 

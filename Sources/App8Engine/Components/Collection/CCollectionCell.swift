@@ -125,7 +125,9 @@ final class CCollectionCell: UICollectionViewCell {
         if selfSizesWidth { frame.size.width = pixelCeil(size.width) }
         // Up to the device pixel, as widths: whole points made every
         // self-sized row up to a point taller than its content.
-        frame.size.height = pixelCeil(size.height)
+        // A row whose content has no height (a nested list emptied) is one
+        // device pixel: the layout drops a height of 0 and keeps its estimate.
+        frame.size.height = max(pixelCeil(size.height), 1 / max(traitCollection.displayScale, 1))
         // The natural size: `needsRemeasure` compares against it, not the row height.
         reportedSize = frame.size
         if let gridRowHeight {
