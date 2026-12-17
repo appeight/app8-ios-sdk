@@ -38,6 +38,8 @@ final class FocusManager {
         if !focusOrder.contains(id) {
             focusOrder.append(id)
         }
+        // A `focus` asked for before this field existed (a screen's `appear`).
+        if pending != nil { DispatchQueue.main.async { [weak self] in self?.retryPending() } }
     }
 
     func unregister(id: String) {
@@ -79,11 +81,59 @@ final class FocusManager {
     /// id is `target`. Before, an id was looked up only under the acting
     /// component, so a button outside the field's container focused nothing.
     func focus(target: String, from componentPath: String) {
-        guard let id = resolve(target: target, from: componentPath) else {
-            logger?.warning("focus: no field '\(target)' on the screen (or more than one)")
+        // Asked for while the screen is still being presented (a popup's
+        // `appear`, an early timer): the field may not exist yet, may not be
+        // in a window, or UIKit may refuse it until the presentation ends.
+        // It is tried again each frame for up to 1.5 s, and once more when
+        // the presentation ends, so the keyboard comes up as early as UIKit allows.
+        pending = (target, componentPath, CACurrentMediaTime() + 1.5)
+        retryPending(first: true)
+    }
+
+    private var pending: (target: String, from: String, until: CFTimeInterval)?
+    private var retryScheduled = false
+
+    private func retryPending(first: Bool = false) {
+        guard let request = pending else { return }
+        if let id = resolve(target: request.target, from: request.from),
+           let view = focusables[id]?.value, first || view.window != nil {
+            focus(id: id)
+            if Self.holdsFirstResponder(view) {
+                pending = nil
+                refocusAfterPresentation(of: view, id: id)
+                return
+            }
+        }
+        guard CACurrentMediaTime() < request.until else {
+            pending = nil
+            logger?.warning("focus: no field '\(request.target)' on the screen (or more than one), or it could not take the focus")
             return
         }
-        focus(id: id)
+        guard !retryScheduled else { return }
+        retryScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [weak self] in
+            self?.retryScheduled = false
+            self?.retryPending()
+        }
+    }
+
+    /// A field focused while its screen is presented: UIKit may take the
+    /// focus away as the transition ends; give it back then.
+    private func refocusAfterPresentation(of view: UIView, id: String) {
+        var responder: UIResponder? = view
+        while let r = responder, !(r is UIViewController) { responder = r.next }
+        guard let vc = responder as? UIViewController, let coordinator = vc.transitionCoordinator ?? vc.parent?.transitionCoordinator else { return }
+        coordinator.animate(alongsideTransition: nil) { [weak self, weak view] context in
+            MainActor.assumeIsolated {
+                guard let self, let view, !context.isCancelled, !Self.holdsFirstResponder(view), self.currentFocusId == id else { return }
+                self.focus(id: id)
+            }
+        }
+    }
+
+    private static func holdsFirstResponder(_ view: UIView) -> Bool {
+        if view.isFirstResponder { return true }
+        return view.subviews.contains { holdsFirstResponder($0) }
     }
 
     func resolve(target: String, from componentPath: String) -> String? {
@@ -132,6 +182,7 @@ final class FocusManager {
     }
 
     func dismissKeyboard() {
+        pending = nil
         if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
            let window = windowScene.windows.first(where: { $0.isKeyWindow }) {
             window.endEditing(true)
