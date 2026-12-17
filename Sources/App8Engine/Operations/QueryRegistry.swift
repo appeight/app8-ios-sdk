@@ -90,7 +90,8 @@ final class Query {
     }
 
     private func sessionStarted() {
-        guard waitingForSession, App8Session.isOpen else { return }
+        // A query whose scope is gone (its screen closed) loads nothing.
+        guard waitingForSession, App8Session.isOpen, store != nil else { return }
         waitingForSession = false
         params = resolveParams()
         load(keepingData: false)
