@@ -149,6 +149,7 @@ extension DSL.Model {
         var alertActions: AlertActionList?          // Alert buttons: a list, or one object read as a list of one
         var style: LenientText?                    // showAlert: "actionSheet" (0.7.27); otherwise ignored
         var anchor: AlertAnchor?                   // showAlert actionSheet: the component it points at (0.7.27)
+        var component: LenientText?                // takePhoto / startRecording / stopRecording: the camera's id (0.7.27)
 
         /// A text field that reads anything else as absent (a key other
         /// action types may use with another shape).
@@ -369,6 +370,9 @@ extension DSL.Model {
             // Photos (photos.md): camera / library into a stored `photo://` reference
             case capturePhoto
             case captureVideo
+            case takePhoto                // The camera component's photo (camera.md, 0.7.27)
+            case startRecording           // The camera component's recording (camera.md, 0.7.27)
+            case stopRecording
             case deletePhoto
 
             // System (actions.md, 0.7.27)

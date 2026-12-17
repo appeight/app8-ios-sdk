@@ -1488,6 +1488,15 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         case .capturePhoto:
             runCapturePhoto(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
 
+        case .takePhoto:
+            runTakePhoto(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
+        case .startRecording:
+            runStartRecording(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
+        case .stopRecording:
+            runStopRecording(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()))
+
         case .captureVideo:
             runCaptureVideo(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
         case .deletePhoto:
