@@ -798,6 +798,7 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
 
         label.font = textModel.resolveUIFont()
         baseFont = label.font
+        DSL.Model.Style.GlyphShadow.apply(textModel.shadow?.layer, to: label.layer)
         let maxLines = Self.effectiveNumberOfLines(property: propertyNumberOfLines, style: textModel.numberOfLines) ?? 0
         label.numberOfLines = maxLines
         clearWrapWidthIfSingleLine()

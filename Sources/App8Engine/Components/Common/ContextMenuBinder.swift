@@ -97,7 +97,20 @@ final class ContextMenuBinder: NSObject, UIContextMenuInteractionDelegate {
     }
 
     private func targetedPreview() -> UITargetedPreview? {
-        guard let host, host.window != nil, let radius = menu?.preview?.cornerRadius else { return nil }
+        guard let host, host.window != nil else { return nil }
+        // preview without a component (0.7.27): the component on a platter
+        // `insets` larger, `corner` round, filled with the material's colour.
+        if let platter = menu?.platter {
+            let parameters = UIPreviewParameters()
+            let rect = host.bounds.insetBy(dx: -CGFloat(platter.insets), dy: -CGFloat(platter.insets))
+            parameters.visiblePath = Self.previewPath(in: rect, cornerRadius: CGFloat(platter.cornerRadius ?? 13))
+            if let raw = platter.color, let viewModel,
+               let color = UIColor(withHexString: viewModel.resolvePropertyToString(raw).trimmingCharacters(in: .whitespaces)) {
+                parameters.backgroundColor = color
+            }
+            return UITargetedPreview(view: host, parameters: parameters)
+        }
+        guard let radius = menu?.preview?.cornerRadius else { return nil }
         let parameters = UIPreviewParameters()
         parameters.visiblePath = Self.previewPath(in: host.bounds, cornerRadius: CGFloat(radius))
         return UITargetedPreview(view: host, parameters: parameters)
@@ -222,8 +235,12 @@ final class ContextMenuBinder: NSObject, UIContextMenuInteractionDelegate {
     /// Builds the menu from the items, evaluated now (menu open).
     func makeMenu() -> UIMenu? {
         guard let viewModel, let menu, !menu.items.isEmpty else { return nil }
-        var children: [UIMenuElement] = []
+        // Dividers split the items into inline sections (UIMenu draws the
+        // line between them); empty sections drop out, so no line at an end
+        // or two in a row.
+        var sections: [[UIMenuElement]] = [[]]
         for item in menu.items {
+            if item.isDivider { sections.append([]); continue }
             if let hidden = item.hidden, viewModel.resolvePropertyToBool(hidden) == true { continue }
             let title = viewModel.resolvePropertyToString(item.title)
             let image = item.icon
@@ -243,15 +260,17 @@ final class ContextMenuBinder: NSObject, UIContextMenuInteractionDelegate {
                 attributes.insert(.disabled)
             }
             action.attributes = attributes
-            children.append(action)
+            sections[sections.count - 1].append(action)
         }
-        return children.isEmpty ? nil : UIMenu(children: children)
+        let groups = sections.filter { !$0.isEmpty }
+        if groups.count <= 1 { return groups.first.map { UIMenu(children: $0) } }
+        return UIMenu(children: groups.map { UIMenu(title: "", options: .displayInline, children: $0) })
     }
 
     /// VoiceOver: each visible item as a custom action on the element.
     private func updateAccessibilityActions() {
         guard let host, let viewModel, let menu else { return }
-        host.accessibilityCustomActions = menu.items.compactMap { item in
+        host.accessibilityCustomActions = menu.items.filter { !$0.isDivider }.compactMap { item in
             if let hidden = item.hidden, viewModel.resolvePropertyToBool(hidden) == true { return nil }
             if let enabled = item.isEnabled, viewModel.resolvePropertyToBool(enabled) == false { return nil }
             let actions = item.actions

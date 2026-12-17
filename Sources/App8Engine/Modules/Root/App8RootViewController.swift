@@ -42,6 +42,7 @@ class App8RootViewController: UIViewController {
     /// The current flow's top screen decides the status bar style (a screen's
     /// `userInterfaceStyle`); a host that embeds this controller forwards to it.
     override var childForStatusBarStyle: UIViewController? { currentFlowViewController }
+    override var childForStatusBarHidden: UIViewController? { currentFlowViewController }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)

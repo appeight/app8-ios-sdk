@@ -66,6 +66,10 @@ extension DSL.Model.Component {
         /// the app's appearance.
         let userInterfaceStyle: M.App.UserInterfaceStyle?
 
+        /// The status bar over this screen (for screens only, 0.7.27):
+        /// "default", "light", "dark" or "hidden". Lenient: anything else is "default".
+        let statusBar: String?
+
         /// Whether tapping outside text inputs dismisses the keyboard (for screens only)
         let dismissKeyboardOnTap: Bool?
 
@@ -112,6 +116,7 @@ extension DSL.Model.Component {
             case hidesTabBar
             case swipeBackEnabled
             case userInterfaceStyle
+            case statusBar
             case dismissKeyboardOnTap
             case streaming
             case additionalSafeAreaInsets
@@ -195,6 +200,7 @@ extension DSL.Model.Component {
             userInterfaceStyle = (try? c.decodeIfPresent(String.self, forKey: .userInterfaceStyle))
                 .flatMap { $0 }
                 .flatMap(M.App.UserInterfaceStyle.init(rawValue:))
+            statusBar = (try? c.decodeIfPresent(String.self, forKey: .statusBar)).flatMap { $0 }
             dismissKeyboardOnTap = try c.decodeIfPresent(Bool.self, forKey: .dismissKeyboardOnTap)
             streaming        = try c.decodeIfPresent(Bool.self, forKey: .streaming)
             additionalSafeAreaInsets = try c.decodeIfPresent(M.EdgeInsets.self, forKey: .additionalSafeAreaInsets)
