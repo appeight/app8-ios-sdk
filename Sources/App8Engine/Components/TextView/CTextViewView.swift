@@ -19,6 +19,8 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
     override var intrinsicContentSource: UIView? { textView }
 
     private var viewModel: CTextViewViewModel?
+    /// The screen's focus manager, kept weakly: no `service` read in late UIKit callbacks.
+    private weak var focusManager: FocusManager?
     private var cancellables = Set<AnyCancellable>()
     private var heightConstraint: NSLayoutConstraint?
     private var placeholderStyle: DSL.Model.Style.TextModel?
@@ -115,6 +117,7 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
         textView.text = viewModel.currentText
         updatePlaceholderVisibility()
 
+        focusManager = viewModel.service.context.focusManager
         viewModel.service.context.focusManager.register(id: viewModel.componentPath, view: self)
         viewModel.startEventTriggers()
     }
@@ -206,22 +209,26 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
     }
 
     func textViewDidBeginEditing(_ textView: UITextView) {
+        // The screen can be gone already (UIKit ends editing as it leaves the window).
+        guard viewModel?.serviceIsAlive == true else { return }
         viewModel?.fireTrigger(.focus)
         viewModel?.executeAction(for: .onFocus)
         if let id = focusableId {
-            viewModel?.service.context.focusManager.didFocus(id: id)
+            focusManager?.didFocus(id: id)
         }
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
+        if focusManager?.currentFocusId == focusableId {
+            focusManager?.didFocus(id: nil)
+        }
+        // The screen can be gone already (UIKit ends editing as it leaves the window).
+        guard viewModel?.serviceIsAlive == true else { return }
         viewModel?.flushBoundText()
         if editsRefused { textView.isEditable = false }
         if editsRefused { viewModel?.followDisabledState(enabled: false, focused: false) }
         viewModel?.fireTrigger(.blur)
         viewModel?.executeAction(for: .onBlur)
-        if viewModel?.service.context.focusManager.currentFocusId == focusableId {
-            viewModel?.service.context.focusManager.didFocus(id: nil)
-        }
     }
 
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
@@ -330,7 +337,7 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
     override func removeFromSuperview() {
         viewModel?.cancelEventTriggers()
         if let id = focusableId {
-            viewModel?.service.context.focusManager.unregister(id: id)
+            focusManager?.unregister(id: id)
         }
         cancellables.removeAll()
         super.removeFromSuperview()

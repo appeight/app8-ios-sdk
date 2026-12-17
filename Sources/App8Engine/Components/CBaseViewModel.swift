@@ -92,6 +92,11 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
 
     let component: Component
     unowned let service: ComponentService
+    /// The same service, weak: callbacks that UIKit can deliver after the screen's
+    /// service is gone (a field ending editing as its screen pops, the keyboard
+    /// going down) check it before they reach `service`.
+    private weak var weakService: ComponentService?
+    var serviceIsAlive: Bool { weakService != nil }
 
     /// Full hierarchical path for this component (e.g., "parent.child.grandchild")
     /// Used for scoped childStates resolution in template instances
@@ -381,6 +386,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         }
         self.component = c
         self.service = service
+        self.weakService = service
         self.componentPath = componentPath
 
         let parent = parentVariableStore ?? service.appVariableStore

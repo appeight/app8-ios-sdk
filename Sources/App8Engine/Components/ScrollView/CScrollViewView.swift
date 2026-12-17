@@ -123,11 +123,26 @@ class CScrollViewView: App8BaseView<DSL.Model.Component.ScrollView.C>, CViewProt
     /// scroll-view.md, "The keyboard": the keyboard's room at the bottom and
     /// the focused field brought into view, on focus and on every keyboard
     /// frame change, with the keyboard's own duration and curve.
+    /// The screen's focus manager, kept here: the keyboard and focus sinks run a turn
+    /// later and must not reach the view model's `service` (unowned), which can be gone
+    /// by then (a screen popped while the keyboard goes down).
+    private weak var focusManager: FocusManager?
+    private weak var keyboardSource: KeyboardHeightServiceProtocol?
+
     private func setupAutoScrollToFocus() {
-        guard let viewModel, focusCancellable == nil else { return }
-        let keyboard = viewModel.service.context.keyboardService
+        guard let viewModel else { return }
+        focusManager = viewModel.service.context.focusManager
+        keyboardSource = viewModel.service.context.keyboardService
+        subscribeToKeyboardAndFocus()
+    }
+
+    /// Subscribes anew (configure, back in a window) from the weak references only.
+    private func subscribeToKeyboardAndFocus() {
+        focusCancellable?.cancel(); focusCancellable = nil
+        keyboardCancellable?.cancel(); keyboardCancellable = nil
+        guard let focusManager, let keyboard = keyboardSource else { return }
         keyboardEndFrame = keyboard.plainAnimationItem.frame
-        focusCancellable = viewModel.service.context.focusManager.focusChange
+        focusCancellable = focusManager.focusChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] focusedId in
                 guard let self, focusedId != nil else { return }
@@ -147,13 +162,13 @@ class CScrollViewView: App8BaseView<DSL.Model.Component.ScrollView.C>, CViewProt
 
     /// The focused field when it lies inside this scroll view's content.
     private func focusedFieldInContent() -> UIView? {
-        guard let view = viewModel?.service.context.focusManager.focusedView,
+        guard let view = focusManager?.focusedView,
               view.isDescendant(of: scrollContentView) else { return nil }
         return view
     }
 
     private func followKeyboard(duration: TimeInterval, curve: UIView.AnimationOptions) {
-        guard let viewModel, scrollsVertically, !zoomMode, let window = scrollView.window else { return }
+        guard scrollsVertically, !zoomMode, let window = scrollView.window else { return }
         let keyboardInWindow = keyboardEndFrame.height > 0
             ? window.convert(keyboardEndFrame, from: window.screen.coordinateSpace) : .zero
         let field = focusedFieldInContent()
@@ -166,7 +181,7 @@ class CScrollViewView: App8BaseView<DSL.Model.Component.ScrollView.C>, CViewProt
         let room = max(0, covered - systemBottom)
         let target: CGFloat? = field.flatMap { field in
             let frame = field.convert(field.bounds, to: scrollView)
-            let others = viewModel.service.context.focusManager.otherFocusableViews
+            let others = (focusManager?.otherFocusableViews ?? [])
                 .filter { $0.window != nil && !$0.isHidden && $0.isDescendant(of: scrollContentView) }
                 .map { $0.convert($0.bounds, to: scrollView) }
             let gap = KeyboardReveal.gapToNext(below: frame, among: others) ?? 0
@@ -575,6 +590,10 @@ class CScrollViewView: App8BaseView<DSL.Model.Component.ScrollView.C>, CViewProt
         // Stop the display link on detach so it doesn't keep firing or retain self.
         if newWindow == nil {
             stopAutoScrollDisplayLink()
+            focusCancellable?.cancel(); focusCancellable = nil
+            keyboardCancellable?.cancel(); keyboardCancellable = nil
+        } else if focusCancellable == nil {
+            subscribeToKeyboardAndFocus()
         }
     }
 
