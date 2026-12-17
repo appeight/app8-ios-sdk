@@ -116,6 +116,7 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
 
         textView.text = viewModel.currentText
         updatePlaceholderVisibility()
+        updateHeightForAutoGrow()
 
         focusManager = viewModel.service.context.focusManager
         viewModel.service.context.focusManager.register(id: viewModel.componentPath, view: self)
@@ -137,6 +138,7 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
             .sink { [weak self] text in
                 self?.textView.text = text
                 self?.updatePlaceholderVisibility()
+                self?.updateHeightForAutoGrow()
             }
             .store(in: &cancellables)
     }
@@ -178,7 +180,8 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
         if enabled || !textView.isFirstResponder {
             textView.isEditable = enabled
         }
-        textView.isScrollEnabled = properties.scrollEnabled ?? true
+        // autoGrow scrolls only past maxHeight (updateHeightForAutoGrow).
+        if properties.autoGrow == true { updateHeightForAutoGrow() } else { textView.isScrollEnabled = properties.scrollEnabled ?? true }
     }
 
     /// `isEnabled` is false: no change is taken (also while focused).
@@ -240,6 +243,11 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
 
     // MARK: - Auto-Grow
 
+    /// `autoGrow` (text-view.md): the view is as tall as its text at its width,
+    /// between `minHeight` (44) and `maxHeight` (200), and scrolls past that.
+    /// The height is a wish below a required one, so a height in the layout wins.
+    /// Before, the height constraint was never made: a text view without a
+    /// height drew nothing and typing did not grow it.
     private func updateHeightForAutoGrow() {
         guard let viewModel = viewModel,
               viewModel.currentProperties.autoGrow == true else { return }
@@ -247,14 +255,33 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
         let maxHeight = viewModel.currentProperties.maxHeight ?? 200
         let minHeight = viewModel.currentProperties.minHeight ?? 44
 
-        let size = textView.sizeThatFits(CGSize(width: textView.bounds.width, height: .greatestFiniteMagnitude))
-        let newHeight = min(max(size.height, minHeight), maxHeight)
+        let width = bounds.width
+        let fitted = width > 0
+            ? textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+            : minHeight
+        let newHeight = min(max(fitted, minHeight), maxHeight)
 
-        if let constraint = heightConstraint {
-            constraint.constant = newHeight
+        if heightConstraint == nil {
+            let constraint = heightAnchor.constraint(equalToConstant: newHeight)
+            constraint.priority = UILayoutPriority(999)
+            constraint.isActive = true
+            heightConstraint = constraint
+        } else if heightConstraint?.constant != newHeight {
+            heightConstraint?.constant = newHeight
         }
 
-        textView.isScrollEnabled = size.height > maxHeight
+        textView.isScrollEnabled = fitted > maxHeight
+    }
+
+    private var grownAtWidth: CGFloat = -1
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // The fitting height depends on the width the layout gave.
+        if bounds.width != grownAtWidth, viewModel?.currentProperties.autoGrow == true {
+            grownAtWidth = bounds.width
+            updateHeightForAutoGrow()
+        }
     }
 
     // MARK: - Style Application
