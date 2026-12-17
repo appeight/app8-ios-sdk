@@ -175,6 +175,60 @@ final class CVideoViewPlaybackTests: XCTestCase {
                        "Mark id overlay ($markId) should reach the action")
     }
 
+    /// `isPlaying`, `outputVariables` and seeking (video.md, Position and control; 0.7.27).
+    func testIsPlayingOutputsAndSeek() throws {
+        for (name, type, value) in [("pos", VariableType.number, 0 as Any), ("dur", .number, 0), ("prog", .number, 0), ("on", .boolean, false), ("hold", .boolean, false)] {
+            try parent.defineVariable(name: name, definition: VariableDefinition(type: type, initialValue: value))
+        }
+        let json = """
+        {
+            "type": "video", "id": "test-video",
+            "content": {
+                "properties": {
+                    "type": "remoteAsset", "name": "tiny.mp4", "loop": false, "muted": true,
+                    "isPlaying": "{{!hold}}",
+                    "outputVariables": { "position": "pos", "duration": "dur", "progress": "prog", "isPlaying": "on" }
+                },
+                "layout": { "width": 200, "height": 200, "constraints": [ { "type": "top", "target": "superview" }, { "type": "leading", "target": "superview" } ] }
+            }
+        }
+        """
+        let (view, vm) = try makeVideoView(json: json)
+        let num = { (n: String) in (vm.variableStore.getValue(name: n) as? NSNumber)?.doubleValue ?? -1 }
+        let flag = { (n: String) in vm.variableStore.getValue(name: n) as? Bool }
+        func until(_ what: String, _ timeout: TimeInterval = 10, _ cond: () -> Bool) {
+            let end = Date().addingTimeInterval(timeout)
+            while !cond(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+            XCTAssertTrue(cond(), what)
+        }
+
+        until("plays and writes its position") { flag("on") == true && num("pos") > 0.05 }
+        let duration = num("dur")
+        XCTAssertGreaterThan(duration, 0, "duration known once ready")
+        XCTAssertEqual(num("prog"), num("pos") / duration, accuracy: 0.02)
+
+        try parent.setValue(name: "hold", value: true)
+        until("isPlaying false pauses") { flag("on") == false }
+        let held = num("pos")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertEqual(num("pos"), held, accuracy: 0.001, "the position stays while paused")
+        XCTAssertEqual(playerLayer(in: view)?.player?.rate ?? -1, 0)
+
+        view.seek(to: duration / 4)
+        until("a paused seek writes the new position once") { abs(num("pos") - duration / 4) < 0.01 }
+        XCTAssertEqual(num("prog"), 0.25, accuracy: 0.01)
+        XCTAssertEqual(flag("on"), false, "a seek does not start a paused clip")
+
+        view.seek(to: duration + 50)
+        until("a seek is clamped to the clip") { abs(num("pos") - duration) < 0.01 }
+
+        // Finished (at the end); isPlaying true does not replay it, seek to 0 does.
+        try parent.setValue(name: "hold", value: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        view.seek(to: 0)
+        until("seek to 0 with isPlaying true plays again") { flag("on") == true && num("pos") > 0.02 && num("pos") < duration }
+    }
+
     // MARK: - Helpers
 
     private func makeVideoView(json: String) throws -> (CVideoView, CVideoViewModel) {

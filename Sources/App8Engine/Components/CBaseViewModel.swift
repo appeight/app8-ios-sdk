@@ -1494,6 +1494,9 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         case .startRecording:
             runStartRecording(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
 
+        case .seekVideo:
+            runSeekVideo(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()))
+
         case .stopRecording:
             runStopRecording(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()))
 

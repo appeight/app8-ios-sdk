@@ -16,6 +16,8 @@ final class VideoPlaybackObserver {
 
     /// Item is `.readyToPlay` — startup (seek / delay / play) is now safe.
     var onReadyToPlay: (() -> Void)?
+    /// Every timeControlStatus change (outputVariables.isPlaying).
+    var onStatus: ((AVPlayer.TimeControlStatus) -> Void)?
     var onStart: (() -> Void)?
     var onPause: (() -> Void)?
     var onStall: (() -> Void)?
@@ -80,6 +82,7 @@ final class VideoPlaybackObserver {
             let status = player.timeControlStatus
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                self.onStatus?(status)
                 switch status {
                 case .playing:
                     if !self.didStart {

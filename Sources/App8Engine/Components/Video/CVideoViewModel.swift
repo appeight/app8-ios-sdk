@@ -6,6 +6,27 @@ class CVideoViewModel: CBaseViewModel<DSL.Model.Component.Video.C> {
         super.setup()
     }
 
+    /// `isPlaying` resolved now; nil when the property is not given (then `autoplay` decides).
+    var wantsPlaying: Bool? {
+        guard let raw = component.properties.isPlaying else { return nil }
+        return resolvePropertyToBool(raw) ?? true
+    }
+
+    /// Writes one of the `outputVariables` when named and changed.
+    func output(_ key: String, _ value: Any) {
+        guard let name = component.properties.outputVariables?[key], !name.isEmpty else { return }
+        if let last = lastOutputs[key], "\(last)" == "\(value)" { return }
+        lastOutputs[key] = value
+        do { try variableStore.setValue(name: name, value: value) }
+        catch { service.context.logger.error("video: could not write outputVariables.\(key) '\(name)': \(error)") }
+    }
+    private var lastOutputs: [String: Any] = [:]
+
+    var wantsPositionTicks: Bool {
+        let o = component.properties.outputVariables ?? [:]
+        return o["position"] != nil || o["progress"] != nil
+    }
+
     /// Dispatch a video playback trigger through the analytics pipeline, then
     /// run each author-declared action. Routing through `dispatchTrigger` is
     /// mandatory (see CLAUDE.md): it fires author `analytics` bindings and the

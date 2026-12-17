@@ -216,6 +216,7 @@ extension DSL.Model {
         var labels: [String: String]?
         /// captureVideo: the camera stops recording after this many seconds (number or expression). Since 0.7.27.
         var maxDuration: AnyCodableValue?
+        var to: AnyCodableValue?                   // seekVideo: seconds (0.7.27)
         /// capturePhoto: runs when the user closes the camera, library or chooser.
         /// openURL web flow: runs when the user closes the flow.
         var onCancel: ActionList?
@@ -374,6 +375,7 @@ extension DSL.Model {
             case takePhoto                // The camera component's photo (camera.md, 0.7.27)
             case startRecording           // The camera component's recording (camera.md, 0.7.27)
             case stopRecording
+            case seekVideo                // Move a video component (video.md, Position and control; 0.7.27)
             case deletePhoto
 
             // System (actions.md, 0.7.27)

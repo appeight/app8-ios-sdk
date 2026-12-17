@@ -169,6 +169,10 @@ extension DSL.Model.Component.Video {
         let rate: Float?
         /// Forward-only timeline marks that fire `actions[.onTimeMark]`.
         let marks: [Mark]?
+        /// `isPlaying` (boolean or expression, 0.7.27): when given, decides playback instead of `autoplay`.
+        var isPlaying: String? = nil
+        /// `outputVariables` (0.7.27): `position`, `duration`, `progress`, `isPlaying` → variable names.
+        var outputVariables: [String: String]? = nil
 
         init(
             type: `Type`,
@@ -204,6 +208,7 @@ extension DSL.Model.Component.Video {
             case type, autoplay, loop, muted, audioMix
             case name, id, url
             case endBehavior, poster, endPoster, startDelay, startTime, rate, marks
+            case isPlaying, outputVariables
         }
 
         init(from decoder: any Decoder) throws {
@@ -237,6 +242,8 @@ extension DSL.Model.Component.Video {
             self.startTime = try container.decodeIfPresent(Double.self, forKey: .startTime)
             self.rate = try container.decodeIfPresent(Float.self, forKey: .rate)
             self.marks = try container.decodeIfPresent([Mark].self, forKey: .marks)
+            self.isPlaying = container.decodeFlagIfPresent(forKey: .isPlaying)
+            self.outputVariables = (try? container.decodeIfPresent([String: String].self, forKey: .outputVariables)) ?? nil
         }
 
         /// `loop == true` or an explicit `endBehavior: loop` both drive the

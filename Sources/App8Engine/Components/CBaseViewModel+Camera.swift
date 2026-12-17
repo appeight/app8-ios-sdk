@@ -14,12 +14,27 @@ extension CBaseViewModel {
 
     /// The camera view named by an action's `component` (an expression is resolved), in this app's windows.
     func cameraView(_ action: DSL.Model.Action, context: VariableContext) -> CCameraView? {
+        namedView(action, context: context) { ($0 as? CCameraView).flatMap { $0.viewModel?.service === service ? $0 : nil } }
+    }
+
+    /// `seekVideo` (video.md, Position and control): the named video moves to `to` seconds.
+    func runSeekVideo(_ action: DSL.Model.Action, context: VariableContext) {
+        guard let video = namedView(action, context: context, { ($0 as? CVideoView).flatMap { $0.viewModel?.service === service ? $0 : nil } }) else {
+            service.context.logger.warning("video.seek.noVideo: seekVideo: no video component '\(action.component?.value ?? "")' on screen")
+            return
+        }
+        let raw = action.to.map { resolveActionValue($0.value, context: context) }
+        video.seek(to: PhotoProcessing.Options.number(raw) ?? 0)
+    }
+
+    /// The view of kind `match` whose component id is the action's `component`.
+    private func namedView<V: UIView>(_ action: DSL.Model.Action, context: VariableContext, _ match: (UIView) -> V?) -> V? {
         guard let raw = action.component?.value, !raw.isEmpty else { return nil }
         let id = raw.contains("{{") ? "\(resolveActionValue(raw, context: context))" : raw
-        var found: CCameraView?
+        var found: V?
         func visit(_ view: UIView) {
             if found != nil { return }
-            if let camera = view as? CCameraView, camera.accessibilityIdentifier == id, camera.viewModel?.service === service { found = camera; return }
+            if view.accessibilityIdentifier == id, let v = match(view) { found = v; return }
             view.subviews.forEach(visit)
         }
         for scene in UIApplication.shared.connectedScenes {
