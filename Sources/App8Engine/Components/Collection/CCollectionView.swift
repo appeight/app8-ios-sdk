@@ -356,7 +356,9 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         // clipsToBounds: explicit control over UICollectionView clipping.
         // Default: true (UIScrollView native behavior). Set to false on collections
         // where cell shadows need to render beyond collection bounds (e.g. carousels with avatars).
-        collectionView.clipsToBounds = viewModel?.component.properties.clipsToBounds ?? true
+        // `interaction.clipsToBounds` (layout.md) reaches the scroll views too: a rail whose
+        // cards cast shadows past its edges sets it to false (0.7.27; it clipped them before).
+        collectionView.clipsToBounds = viewModel?.component.properties.clipsToBounds ?? interactionClips ?? true
         // Apply only TOP to UICollectionView.contentInset (for scroll offset/collapsing headers)
         // Left/right/bottom are applied to section.contentInsets in layout creation
         // TODO: proper support of contentInsets
@@ -520,6 +522,35 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     }
 
     /// The section's height for `itemHeight: "tallest"`: every loaded item measured at `width`.
+    /// The height of an item in a list that scrolls sideways (collections.md, "Horizontal"):
+    /// never above `room`, the height UIKit's scroll view for it has, so that scroll view
+    /// cannot move up and down and take a vertical drag from what encloses it. An item
+    /// height of 220 × screen.width / 402 is 213.433 on a 390 screen, while the frame of the
+    /// same expression is laid out at 213.333: a tenth of a point of vertical scrolling that
+    /// kept every vertical drag on the rail (0.7.27). Within a pixel of `room`, `room`;
+    /// otherwise rounded down to the pixel.
+    nonisolated static func sidewaysItemHeight(_ height: CGFloat, room: CGFloat?, scale: CGFloat) -> CGFloat {
+        let s = max(scale, 1)
+        if let room, room > 0, abs(height - room) < 1 / s { return room }
+        return ((height * s) + 0.001).rounded(.down) / s
+    }
+
+    /// The component's `interaction.clipsToBounds`, resolved.
+    private var interactionClips: Bool? {
+        guard let viewModel, let clips = viewModel.component.interaction?.clipsToBounds else { return nil }
+        return viewModel.resolvePropertyToBool(clips)
+    }
+
+    private var pixelScale: CGFloat { max(traitCollection.displayScale, window?.screen.scale ?? 1, 1) }
+
+    /// The height a horizontal collection's items scroll in, once it is laid out.
+    private func horizontalRoom(_ config: DSL.Model.Component.Collection.Layout) -> CGFloat? {
+        let h = collectionView.bounds.height
+        guard h > 0 else { return nil }
+        let inset = collectionView.adjustedContentInset
+        return h - inset.top - inset.bottom - (config.contentInsets?.bottom ?? 0)
+    }
+
     private func tallestHeight(section: Int, width: CGFloat, fallback: CGFloat) -> CGFloat {
         guard let s = sections[safe: section], !s.items.isEmpty else { return fallback }
         var tallest = tallestHeights[s.id] ?? 0
@@ -843,7 +874,9 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
                 let insets = config.contentInsets
                 let line = environment.container.effectiveContentSize.width - (insets?.left ?? 0) - (insets?.right ?? 0)
                 let width = config.itemWidth ?? (self.cellsSelfSizeWidth ? (config.estimatedItemWidth ?? 80) : line)
-                let height = self.tallestHeight(section: sectionIndex, width: width, fallback: config.estimatedItemHeight ?? 100)
+                let room = environment.container.effectiveContentSize.height - (insets?.bottom ?? 0)
+                let height = Self.sidewaysItemHeight(self.tallestHeight(section: sectionIndex, width: width, fallback: config.estimatedItemHeight ?? 100),
+                                                     room: room, scale: self.pixelScale)
                 self.setTallestIntrinsicHeight(height + (insets?.top ?? 0) + (insets?.bottom ?? 0))
                 let widthDimension: NSCollectionLayoutDimension = config.itemWidth.map { .absolute($0) }
                     ?? (self.cellsSelfSizeWidth ? .estimated(config.estimatedItemWidth ?? 80) : .absolute(line))
@@ -855,7 +888,10 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
                 return section
             }, configuration: layoutConfiguration)
         }
-        let itemHeight = config.itemHeight ?? 100
+        // Not above the height it scrolls in (sidewaysItemHeight): a native pager scrolls the
+        // collection view itself and keeps its height.
+        let itemHeight = usesNativeHorizontalPaging ? (config.itemHeight ?? 100)
+            : Self.sidewaysItemHeight(config.itemHeight ?? 100, room: horizontalRoom(config), scale: pixelScale)
 
         // Item width: absolute (fixed), estimated (self-sizing from data), or full width
         let widthDimension: NSCollectionLayoutDimension
@@ -1416,6 +1452,8 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
                 }
             }
             if scroller.showsHorizontalScrollIndicator != shows { scroller.showsHorizontalScrollIndicator = shows }
+            // UIKit's scroll view of a horizontal section clips like the collection view.
+            if scroller.clipsToBounds != collectionView.clipsToBounds { scroller.clipsToBounds = collectionView.clipsToBounds }
             // A vertical drag that starts on a horizontal section goes to the list (0.7.27).
             SidewaysPanGate.install(on: scroller)
             if scroller.showsVerticalScrollIndicator { scroller.showsVerticalScrollIndicator = false }
@@ -1756,6 +1794,9 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             resolvedHeight = tallestHeight(section: sectionIndex, width: measureWidth, fallback: config.estimatedItemHeight ?? 160)
         }
 
+        // A horizontal section scrolls in a scroll view as tall as its group: down to the pixel,
+        // so its content cannot end a fraction above it (sidewaysItemHeight).
+        resolvedHeight = Self.sidewaysItemHeight(resolvedHeight, room: nil, scale: pixelScale)
         let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: width, heightDimension: .absolute(resolvedHeight)))
 
         let rows = config.rows ?? 1
