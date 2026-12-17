@@ -147,8 +147,8 @@ final class ImageLoader {
     /// returns nil for formats it does not prepare (an indexed-colour PNG, as
     /// image CDNs serve for flat artwork); those are drawn into a bitmap
     /// instead, so the image still shows.
-    static func decodeForDisplay(data: Data) async -> UIImage? {
-        guard let image = UIImage(data: data) else { return nil }
+    static func decodeForDisplay(data: Data, name: String? = nil) async -> UIImage? {
+        guard let image = UIImage(data: data, scale: pixelScale(ofAssetName: name)) else { return nil }
         if let prepared = await image.byPreparingForDisplay() { return prepared }
         return await Task.detached(priority: .userInitiated) {
             let format = UIGraphicsImageRendererFormat()
@@ -157,6 +157,17 @@ final class ImageLoader {
                 image.draw(at: .zero)
             }
         }.value
+    }
+
+    /// A bundled file whose name ends in `@2x` or `@3x` (before its extension)
+    /// holds that many pixels per point (assets.md, Pixel scale); 1 otherwise.
+    nonisolated static func pixelScale(ofAssetName name: String?) -> CGFloat {
+        guard let name else { return 1 }
+        let base = (name as NSString).lastPathComponent
+        let stem = base.range(of: #"\.[A-Za-z0-9]+$"#, options: .regularExpression).map { String(base[..<$0.lowerBound]) } ?? base
+        if stem.hasSuffix("@3x") { return 3 }
+        if stem.hasSuffix("@2x") { return 2 }
+        return 1
     }
 
     /// Downsample image data to a target point size during decode.
