@@ -71,8 +71,10 @@ final class KeyboardTapFilter: NSObject, UIGestureRecognizerDelegate {
         !MenuPresence.isOpen && !MenuPresence.touchOpensMenu(touch)
     }
 
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    // No `shouldRecognizeSimultaneouslyWith`: the tap keeps UIKit's default
+    // (as in 0.7.26). Recognizing together with every gesture let the tap
+    // end editing under a field's own long press, so its edit menu (Paste)
+    // never showed.
 }
 
 /// A button whose menu (its primary action) leaves the focus where it is.
