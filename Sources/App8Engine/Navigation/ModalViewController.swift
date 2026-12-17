@@ -110,8 +110,17 @@ final class ModalViewController: UIViewController {
         }
     }
 
+    /// DSL `swipeToDismiss` of the front screen (navigation.md, "A sheet that cannot
+    /// be swiped away"): `isModalInPresentation`, read by UIKit's sheet and by the
+    /// engine's sized sheets, interactive transitions and dimming tap.
+    func updateSwipeToDismiss() {
+        let held = !(topScreenViewController?.swipeToDismiss?() ?? true)
+        if isModalInPresentation != held { isModalInPresentation = held }
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        updateSwipeToDismiss()
         // Install gesture-driven swipe-to-dismiss for interactive custom modals.
         transitionManager?.installInteractiveDismiss(on: view)
     }
@@ -216,14 +225,17 @@ final class ModalViewController: UIViewController {
         default:   // .some(.system) or nil → UIKit's native push
             navController.pushViewController(screenVC, animated: animated)
         }
+        updateSwipeToDismiss()
     }
 
     func popScreen(animated: Bool = true) {
         navController.popViewController(animated: animated)
+        updateSwipeToDismiss()
     }
 
     func popToRoot() {
         if navController.viewControllers.count > 1 { navController.popToRootViewController(animated: true) }
+        updateSwipeToDismiss()
     }
 
     func dismissModal(animated: Bool = true) {

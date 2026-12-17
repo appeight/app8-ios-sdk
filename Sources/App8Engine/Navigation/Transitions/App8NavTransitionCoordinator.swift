@@ -112,6 +112,8 @@ final class App8NavTransitionCoordinator: NSObject, UINavigationControllerDelega
         pruneTransitions(keeping: navigationController.viewControllers)
         pendingCustomPush = false
         configureInteractivePop(for: navigationController)
+        // A push or pop inside a sheet: its new front screen's swipeToDismiss counts.
+        (navigationController.parent as? ModalViewController)?.updateSwipeToDismiss()
         DispatchQueue.main.async { [weak self] in self?.refreshDelegateIfNeeded() }
         NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)
     }

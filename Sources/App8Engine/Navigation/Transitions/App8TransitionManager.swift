@@ -107,6 +107,7 @@ final class App8TransitionManager: NSObject, UIViewControllerTransitioningDelega
             config: config,
             begin: { [weak self] in self?.requestDismiss?() }
         )
+        driver.isDismissBlocked = { [weak self] in ModalDismissBlock.blocks(self?.presentationController?.presentedViewController) }
         driver.attach(to: view)
         interactiveDriver = driver
     }

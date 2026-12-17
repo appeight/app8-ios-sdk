@@ -467,7 +467,10 @@ final class App8DimmingPresentationController: UIPresentationController {
             isInteractingSheet = true
 
         case .changed:
-            let frame = sheetFrame(towardDismiss: towardDismiss, align: presentation.align)
+            // swipeToDismiss false: the sheet follows the finger with resistance and springs back.
+            let drag = ModalDismissBlock.blocks(presentedViewController) && towardDismiss > 0
+                ? ModalDismissBlock.resistance(towardDismiss) : towardDismiss
+            let frame = sheetFrame(towardDismiss: drag, align: presentation.align)
             card.frame = frame
             syncShadow(to: frame)
 
@@ -477,7 +480,7 @@ final class App8DimmingPresentationController: UIPresentationController {
                 : gesture.velocity(in: containerView).y
             let travel = dismissTravel(align: presentation.align)
             let progress = travel > 0 ? max(0, towardDismiss) / travel : 0
-            let dismiss = towardDismiss > 0
+            let dismiss = towardDismiss > 0 && !ModalDismissBlock.blocks(presentedViewController)
                 && (progress >= CGFloat(interactive.threshold) || velocity >= CGFloat(interactive.velocity))
             if dismiss {
                 animateSheetDismiss(align: presentation.align)
@@ -571,6 +574,24 @@ final class App8DimmingPresentationController: UIPresentationController {
     // MARK: - Actions
 
     @objc private func handleBackdropTap() {
+        if ModalDismissBlock.blocks(presentedViewController) { return } // swipeToDismiss false: a tap beside it does not close it
         onBackdropTap?()
+    }
+}
+
+/// DSL `swipeToDismiss: false` (screen.md, 0.7.27) on the presented screen in front:
+/// `isModalInPresentation` on what was presented (set by the front screen of its stack).
+enum ModalDismissBlock {
+    @MainActor static func blocks(_ presented: UIViewController?) -> Bool {
+        presented?.isModalInPresentation == true
+    }
+
+    /// How far a held sheet moves for a drag toward dismissal: UIKit's resistance
+    /// for `isModalInPresentation`, measured on iOS 26 (fixture SwipeToDismiss:
+    /// 200 pt moves a page sheet 68 pt, 400 pt 102 pt): a rubber band with c 0.51
+    /// over a fixed 205 pt, whatever the sheet's height.
+    nonisolated static func resistance(_ drag: CGFloat) -> CGFloat {
+        let c: CGFloat = 0.51, d: CGFloat = 205, x = max(0, drag)
+        return (1 - 1 / (x * c / d + 1)) * d
     }
 }
