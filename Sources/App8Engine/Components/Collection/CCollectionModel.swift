@@ -107,15 +107,19 @@ extension DSL.Model.Component.Collection {
         let section: String?
         let position: Position
         let animated: Bool
+        /// Points added to the resting place `position` gives, before it is
+        /// held within the list's range: a number or an expression (0.7.27).
+        let offset: String?
 
-        init(id: String?, section: String? = nil, position: Position = .center, animated: Bool = true) {
+        init(id: String?, section: String? = nil, position: Position = .center, animated: Bool = true, offset: String? = nil) {
             self.id = id
             self.section = section
             self.position = position
             self.animated = animated
+            self.offset = offset
         }
 
-        private enum CodingKeys: String, CodingKey { case id, section, position, animated }
+        private enum CodingKeys: String, CodingKey { case id, section, position, animated, offset }
 
         init(from decoder: Decoder) throws {
             guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
@@ -129,8 +133,11 @@ extension DSL.Model.Component.Collection {
             else { id = nil }
             let position = (try? c.decode(String.self, forKey: .position)).flatMap(Position.init(rawValue:)) ?? .center
             let section = try? c.decode(String.self, forKey: .section)
+            let offset: String?
+            if let d = try? c.decode(Double.self, forKey: .offset) { offset = String(d) }
+            else { offset = try? c.decode(String.self, forKey: .offset) }
             self.init(id: section == nil ? id : nil, section: section, position: position,
-                      animated: (try? c.decode(Bool.self, forKey: .animated)) ?? true)
+                      animated: (try? c.decode(Bool.self, forKey: .animated)) ?? true, offset: offset)
         }
     }
 

@@ -54,8 +54,8 @@ final class TabBarAfterPopToRootTests: XCTestCase {
         return try XCTUnwrap(screen.tabBarController)
     }
 
-    private func render(_ id: String) async throws -> ScreenViewController {
-        let json = ##"{"type":"screen","id":"\##(id)","content":{"hidesTabBar":true,"navigationBar":{"title":"\##(id)"},"children":[]}}"##
+    private func render(_ id: String, hides: Bool = true) async throws -> ScreenViewController {
+        let json = ##"{"type":"screen","id":"\##(id)","content":{"hidesTabBar":\##(hides),"navigationBar":{"title":"\##(id)"},"children":[]}}"##
         let component = try JSONDecoder().decode(DSL.Model.Component.Any.self, from: Data(json.utf8))
         let service = try XCTUnwrap((instance as? A8)?.appService)
         let vc = await service.renderScreen(component, screenId: id)
@@ -162,5 +162,33 @@ final class TabBarAfterPopToRootTests: XCTestCase {
         XCTAssertEqual(tabs.selectedIndex, 1)
         XCTAssertTrue(nav.topViewController === report)
         XCTAssertNil(nav.transitionCoordinator, "the tab switched while the push was still running")
+    }
+
+    // MARK: - hidesTabBar per screen (0.7.27)
+
+    private func barShown(_ tabs: UITabBarController) -> Bool {
+        let bar = tabs.tabBar
+        let frame = bar.convert(bar.bounds, to: window)
+        return !bar.isHidden && bar.alpha > 0.01 && frame.minY < window.bounds.maxY - 20
+    }
+
+    /// A screen without `hidesTabBar` pushed above one with it shows the bar;
+    /// back on the hiding screen the bar is hidden again, and at the root shown.
+    func testEachScreensOwnHidesTabBarCounts() async throws {
+        let tabs = try await start()
+        let nav = try XCTUnwrap(tabs.selectedViewController as? UINavigationController)
+        XCTAssertTrue(barShown(tabs), "root")
+        nav.pushViewController(try await render("hiding"), animated: true)
+        try await settle(nav)
+        XCTAssertFalse(barShown(tabs), "hiding screen")
+        nav.pushViewController(try await render("showing", hides: false), animated: true)
+        try await settle(nav)
+        XCTAssertTrue(barShown(tabs), "a screen without hidesTabBar above a hiding one shows the bar")
+        nav.popViewController(animated: true)
+        try await settle(nav)
+        XCTAssertFalse(barShown(tabs), "back on the hiding screen")
+        nav.popViewController(animated: true)
+        try await settle(nav)
+        XCTAssertTrue(barShown(tabs), "back at the root")
     }
 }

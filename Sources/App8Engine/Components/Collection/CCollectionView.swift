@@ -1148,6 +1148,10 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
               let scroller = scrollItemScroller(near: itemFrame) else { return }
         let horizontal = resolvedLayout?.type == .horizontal
         let insets = resolvedLayout?.contentInsets
+        let extra = spec.offset.flatMap { value -> CGFloat? in
+            if let number = Double(value) { return CGFloat(number) }
+            return viewModel.resolvePropertyToFloat(value)
+        } ?? 0
         let offset: CGFloat
         if scroller === collectionView {
             let adjusted = collectionView.adjustedContentInset
@@ -1160,7 +1164,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
                 current: horizontal ? scroller.contentOffset.x : scroller.contentOffset.y,
                 view: length, before: before, after: after,
                 lowest: -before, highest: (horizontal ? content.width : content.height) + after - length,
-                position: spec.position)
+                position: spec.position, extra: extra)
         } else {
             // Orthogonal section: UIKit's embedded scroll view sits inside the
             // section's insets (its frame) and takes the item frames of the
@@ -1174,7 +1178,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             offset = shift + Self.scrollToItemOffset(
                 start: itemFrame.minX, end: itemFrame.maxX,
                 current: scroller.contentOffset.x - shift, view: collectionView.bounds.width, before: left, after: right,
-                lowest: lowest, highest: highest, position: spec.position)
+                lowest: lowest, highest: highest, position: spec.position, extra: extra)
         }
         scrollItemPending = nil
         scrollItemPlaced = true
@@ -1195,10 +1199,12 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     /// Where a scroll view rests to show an item from `start` to `end` (along
     /// its axis, in content coordinates) at `position`. `before` / `after`:
     /// the insets kept at the two ends (`start` rests the item at `before`,
-    /// `center` centres it between them). Clamped to `lowest`...`highest`.
+    /// `center` centres it between them). `extra` (the spec's `offset`) is
+    /// added to that place; then clamped to `lowest`...`highest`.
     static func scrollToItemOffset(start: CGFloat, end: CGFloat, current: CGFloat, view: CGFloat,
                                    before: CGFloat, after: CGFloat, lowest: CGFloat, highest: CGFloat,
-                                   position: DSL.Model.Component.Collection.ScrollToItem.Position) -> CGFloat {
+                                   position: DSL.Model.Component.Collection.ScrollToItem.Position,
+                                   extra: CGFloat = 0) -> CGFloat {
         let atStart = start - before
         let atEnd = end + after - view
         let wanted: CGFloat
@@ -1207,11 +1213,11 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         case .start: wanted = atStart
         case .end: wanted = atEnd
         case .visible:
-            if atStart >= current - 0.5, atEnd <= current + 0.5 { wanted = current }
+            if atStart >= current - 0.5, atEnd <= current + 0.5 { return min(max(current, lowest), max(lowest, highest)) }
             else if atStart < current { wanted = atStart }
             else { wanted = atEnd }
         }
-        return min(max(wanted, lowest), max(lowest, highest))
+        return min(max(wanted + extra, lowest), max(lowest, highest))
     }
 
     /// Self-sizing (`scrollEnabled: false`): the height follows the content

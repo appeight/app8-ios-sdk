@@ -286,7 +286,7 @@ final class ScreenBottomBar {
         // An edge tab bar covers the whole base inset (stripe + home indicator).
         if let host, host.tabStripeInset > 0 { return base }
         guard let tabBar = host?.tabBarController?.tabBar, !tabBar.isHidden, tabBar.window != nil,
-              host?.hidesBottomBarWhenPushed != true else { return 0 }
+              host?.app8OwnHidesBottomBar != true else { return 0 }
         let frame = tabBar.convert(tabBar.bounds, to: view)
         guard frame.minY < view.bounds.maxY, frame.maxY > view.bounds.minY else { return 0 }
         return min(base, max(0, view.bounds.maxY - frame.minY))
