@@ -216,7 +216,61 @@ final class Batch3Tests: XCTestCase {
         XCTAssertEqual(alpha(120, 30), 0, "empty space between the children is not")
     }
 
-    // MARK: - Kerning (styles.md, Kerning)
+    // MARK: - Shimmer effect fade (shimmer.md, Effect)
+
+    private func fadeShimmer(_ extra: String, width: CGFloat = 200) throws -> (mask: CAGradientLayer, box: UIView, root: UIView, h: RenderHarness) {
+        let h = RenderHarness()
+        let root = try h.render("""
+        { "type": "view", "id": "page", "content": { "layout": { "width": 390, "height": 844 }, "children": [
+          { "type": "shimmer", "id": "sk", "content": {
+            "properties": { "isAnimating": true, "effect": "fade"\(extra) },
+            "layout": { "top": 100, "leading": 20, "width": \(Int(width)), "height": 60 },
+            "children": [
+              { "type": "view", "id": "dot", "content": { "layout": { "top": 0, "leading": 0, "width": 40, "height": 40 },
+                "style": { "material": [ { "id": "f", "type": "fill", "content": { "solid": "#DDDDDD" } } ] } } }
+            ] } }
+        ] } }
+        """)
+        root.layoutIfNeeded()
+        h.drain(0.1)
+        root.layoutIfNeeded()
+        let layers = allLayers(root.layer)
+        let mask = try XCTUnwrap(layers.compactMap { $0.mask as? CAGradientLayer }.first, "fade: a gradient mask on the children")
+        let box: UIView = try XCTUnwrap(h.find(CShimmerView.self, in: root))
+        return (mask, box, root, h)
+    }
+
+    func testShimmerFadeMasksTheChildrenWithAMovingBand() throws {
+        // The reference: a mask 3 lengths wide, stops 0, 0.33, 0.5, 0.67, 1 (band 1.02), 2 s ease in and out, repeating.
+        let (mask, _, root, _) = try fadeShimmer(#", "duration": 2, "curve": "easeInOut", "bandWidth": 1.02"#)
+        XCTAssertNil(allLayers(root.layer).first { $0.animation(forKey: "shimmer") != nil }, "fade draws no highlight band")
+        XCTAssertEqual(mask.colors?.compactMap { UIColor(cgColor: $0 as! CGColor).cgColor.alpha }, [1, 1, 0, 1, 1])
+        let stops = try XCTUnwrap(mask.locations).map(\.doubleValue)
+        XCTAssertEqual(stops[1], 0.331, accuracy: 0.002)
+        XCTAssertEqual(stops[3], 0.669, accuracy: 0.002)
+        let move = try XCTUnwrap(mask.animation(forKey: "shimmerFade") as? CABasicAnimation)
+        XCTAssertEqual(move.keyPath, "position.x")
+        XCTAssertEqual(move.fromValue as? CGFloat, -100)
+        XCTAssertEqual(move.toValue as? CGFloat, 300, "twice the width per pass")
+        XCTAssertEqual(move.duration, 2)
+        XCTAssertEqual(move.repeatCount, .infinity)
+        XCTAssertEqual(move.timingFunction, CAMediaTimingFunction(name: .easeInEaseOut))
+        // At rest (the animation removed, as a still capture does): the band lies before the box, the shapes are whole.
+        XCTAssertLessThanOrEqual(mask.position.x + 0.51 * 200, 0.01)
+        XCTAssertLessThanOrEqual(mask.position.x - mask.bounds.width / 2, 0)
+        XCTAssertGreaterThanOrEqual(mask.position.x + mask.bounds.width / 2, 200)
+    }
+
+    func testShimmerFadeFollowsTheShimmersSize() throws {
+        let (mask, box, root, h) = try fadeShimmer("")
+        XCTAssertEqual(mask.bounds.width, 600, "the default band is one width; the mask three")
+        box.constraints.first { $0.firstAttribute == .width }?.constant = 300
+        root.setNeedsLayout(); root.layoutIfNeeded(); h.drain(0.05); root.layoutIfNeeded()
+        XCTAssertEqual(mask.bounds.width, 900)
+        XCTAssertEqual((mask.animation(forKey: "shimmerFade") as? CABasicAnimation)?.toValue as? CGFloat, 450)
+    }
+
+
 
     private func kerningPage() throws -> UIView {
         let h = RenderHarness()
