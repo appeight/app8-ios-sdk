@@ -160,7 +160,8 @@ extension DSL.Model.Component.Collection {
         // Spacing
         let itemSpacing: CGFloat?
         let lineSpacing: CGFloat?
-        let contentInsets: EdgeInsets?
+        /// Numbers or expressions per side (0.7.27): see `CCollectionView.resolve(_:)`.
+        var contentInsets: EdgeInsets?
 
         /// Section layouts only: a card behind the section's items (collections.md,
         /// "Section Backgrounds"). Since 0.7.26.
@@ -186,8 +187,13 @@ extension DSL.Model.Component.Collection {
 
         // Item sizing
         /// Number, or `"fill"` (horizontal: the collection's frame minus insets).
-        let itemWidthValue: FillableLength?
-        let itemHeightValue: FillableLength?
+        var itemWidthValue: FillableLength?
+        var itemHeightValue: FillableLength?
+        /// Whether `contentInsets`, `itemWidth` or `itemHeight` holds an
+        /// expression, worked out on every layout pass (0.7.27).
+        var hasExpressions: Bool {
+            contentInsets?.expressions.isEmpty == false || itemWidthValue?.expression != nil || itemHeightValue?.expression != nil
+        }
         /// Fixed item width; nil for `"fill"` / unset.
         var itemWidth: CGFloat? { itemWidthValue?.points }
         var itemHeight: CGFloat? { itemHeightValue?.points }
@@ -230,8 +236,11 @@ extension DSL.Model.Component.Collection {
             case auto
             /// `itemHeight: "tallest"` on a horizontal list (0.7.27).
             case tallest
+            /// `"{{…}}"`: a number worked out on every layout pass (0.7.27).
+            case expression(String)
 
             var points: CGFloat? { if case .points(let p) = self { return p }; return nil }
+            var expression: String? { if case .expression(let e) = self { return e }; return nil }
             var isFill: Bool { if case .fill = self { return true }; return false }
 
             init(from decoder: Decoder) throws {
@@ -241,6 +250,7 @@ extension DSL.Model.Component.Collection {
                 if s == "fill" { self = .fill; return }
                 if s == "auto" { self = .auto; return }
                 if s == "tallest" { self = .tallest; return }
+                if s.contains("{{") { self = .expression(s); return }
                 if let n = Double(s) { self = .points(CGFloat(n)); return }
                 throw DecodingError.dataCorruptedError(in: c, debugDescription: "Expected a number, \"fill\" or \"auto\", got \"\(s)\"")
             }
@@ -321,10 +331,33 @@ extension DSL.Model.Component.Collection {
     }
 
     struct EdgeInsets: Decodable, Sendable {
-        let top: CGFloat?
-        let left: CGFloat?
-        let bottom: CGFloat?
-        let right: CGFloat?
+        var top: CGFloat?
+        var left: CGFloat?
+        var bottom: CGFloat?
+        var right: CGFloat?
+        /// Sides given as expressions (`"{{wide ? 24 : 16}}"`), by side name. Since 0.7.27.
+        var expressions: [String: String] = [:]
+
+        init(top: CGFloat?, left: CGFloat?, bottom: CGFloat?, right: CGFloat?) {
+            self.top = top; self.left = left; self.bottom = bottom; self.right = right
+        }
+
+        private enum CodingKeys: String, CodingKey { case top, left, bottom, right }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            var expressions: [String: String] = [:]
+            func side(_ key: CodingKeys) -> CGFloat? {
+                if let n = try? c.decodeIfPresent(Double.self, forKey: key) { return CGFloat(n) }
+                if let s = try? c.decodeIfPresent(String.self, forKey: key) {
+                    if s.contains("{{") { expressions[key.rawValue] = s; return nil }
+                    return Double(s).map { CGFloat($0) }
+                }
+                return nil
+            }
+            top = side(.top); left = side(.left); bottom = side(.bottom); right = side(.right)
+            self.expressions = expressions
+        }
 
         var nsDirectionalEdgeInsets: NSDirectionalEdgeInsets {
             NSDirectionalEdgeInsets(
