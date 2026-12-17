@@ -27,10 +27,27 @@ public final class ExpressionEvaluator {
         // Clock + date arithmetic
         "now", "today", "addDays", "addHours", "startOfDay",
         // Locale week (0.7.16)
-        "startOfWeek", "weekdayIndex"
+        "startOfWeek", "weekdayIndex",
+        // Regions (0.7.27)
+        "regionName", "regionFlag"
     ])
 
     public init() {}
+
+    /// `system.region`: the device's region (ISO 3166 code, "GB"), "" when it has none.
+    static func systemValues(locale: Locale = .current) -> [String: Any] {
+        ["region": locale.region?.identifier ?? ""]
+    }
+
+    /// Two letters A–Z (a region code: "GB"; "UN" numeric codes are not flags).
+    static func isRegionCode(_ code: String) -> Bool {
+        code.count == 2 && code.unicodeScalars.allSatisfy { $0.value >= 65 && $0.value <= 90 }
+    }
+
+    /// The flag emoji: each letter as its regional indicator symbol.
+    static func flag(_ code: String) -> String {
+        String(String.UnicodeScalarView(code.unicodeScalars.compactMap { Unicode.Scalar(0x1F1E6 + $0.value - 65) }))
+    }
 
     /// Locale used by `formatDate`/`formatTime`/`formatCurrency`/`formatNumber`.
     /// Defaults to `Locale.current`; `PropertyResolver` overrides it from
@@ -110,6 +127,10 @@ public final class ExpressionEvaluator {
             // Check for special variables
             if name == "event" {
                 return nil
+            }
+            // `system` (variables.md, System values): the device's settings.
+            if name == "system" {
+                return Self.systemValues()
             }
 
             throw VariableError.undefinedVariable(name)
@@ -826,6 +847,16 @@ public final class ExpressionEvaluator {
             }
             guard let date = parseDate(try evaluate(arguments[0], context: context)) else { return nil }
             return Self.isoString(Calendar.current.startOfDay(for: date))
+
+        case "regionName", "regionFlag":
+            // A region's name in the user's language, or its flag (variables.md, Regions).
+            guard arguments.count == 1 else {
+                throw ExpressionError.parseError("\(name)() expects 1 argument")
+            }
+            let code = toString(try evaluate(arguments[0], context: context)).trimmingCharacters(in: .whitespaces).uppercased()
+            guard Self.isRegionCode(code) else { return "" }
+            if name == "regionFlag" { return Self.flag(code) }
+            return locale.localizedString(forRegionCode: code) ?? code
 
         case "startOfWeek", "weekdayIndex":
             // The week of `date` in the device time zone, starting on the
