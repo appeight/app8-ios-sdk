@@ -90,6 +90,9 @@ final class App8Service: A8.DataSourceHolder {
             guard let query = definition.query, appVariableStore.hasVariable(name: name), queries.find(name, from: appVariableStore) == nil else { continue }
             queries.start(name: name, definition: query, store: appVariableStore)
         }
+        if systemValues == nil, !appVariableStore.hasVariable(name: SystemValues.variable) {
+            systemValues = SystemValues(store: appVariableStore)
+        }
         // `source` on app variables: load through the host data source now,
         // without holding up the first screen. A persisted value (restored
         // above) shows until the source arrives.
@@ -107,6 +110,9 @@ final class App8Service: A8.DataSourceHolder {
             }
         }
     }
+
+    /// `system` (variables.md, "System values"); nil while the app defines its own `system` variable.
+    @MainActor private(set) var systemValues: SystemValues?
 
     /// `screenId` handed to `getDatasource` for app-scope variables.
     static let appDatasourceScreenId = ""

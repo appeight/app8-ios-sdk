@@ -35,9 +35,11 @@ public struct App8 {
     /// (Android `App8.clearPersistedData(context)`). Hosts call it when their
     /// signed-in user changes so the next user's apps start from their initial
     /// values. Close running instances first: they keep their values in memory
-    /// and would write them back.
+    /// and would write them back. It also ends the app's session: app-scope
+    /// requests and live subscriptions stop and write nothing more.
     @MainActor
     public static func clearPersistedData() {
+        App8Session.end()
         VariablePersistence.clearAll()
         PhotoStore.clearAll()
     }

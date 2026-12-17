@@ -103,6 +103,9 @@ extension DSL.Model {
         var body: AnyCodableValue?
         /// request: variable that receives `{ status, body, headers }`.
         var resultVariable: String?
+        /// request: variable that follows the call from 0 to 1 (body sent, then answered). Since 0.7.27.
+        /// `scope: app` keeps the call and its callbacks going when the screen is gone; `id` names it for `cancelRequest`.
+        var progressVariable: String?
         /// request / reloadDatasource: run on success (request: 2xx, with
         /// `response` in scope). One action or an array.
         var onSuccess: ActionList?
@@ -157,6 +160,9 @@ extension DSL.Model {
         /// Payload values support `{{var}}` interpolation in string values;
         /// non-string scalars pass through unchanged.
         var payload: [String: AnyCodableValue]?
+
+        /// requestPermission: notifications | contacts | camera | photos | microphone (0.7.27).
+        var permission: String?
 
         // requestNotificationPermission: what runs after the answer
         var onGranted: ActionList?
@@ -285,9 +291,12 @@ extension DSL.Model {
             case loadMore                 // Load a query variable's next page
             case patchArrayItem           // Write the `set` fields of the items matched by `matchBy`
             case reloadDatasource         // Refetch `source` and update every variable bound to it
+            case cancelRequest            // Stop the running `request` with `id` (0.7.27)
 
             // Notification permission: system prompt once, then onGranted / onDenied
             case requestNotificationPermission
+            case requestPermission        // One permission's system prompt; onSuccess / onError (0.7.27)
+            case openSettings             // The app's page in Settings (0.7.27)
 
             // Photos (photos.md): camera / library into a stored `photo://` reference
             case capturePhoto

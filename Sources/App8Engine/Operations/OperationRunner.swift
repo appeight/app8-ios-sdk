@@ -35,14 +35,16 @@ final class OperationRunner {
         if let paging = operation.paging {
             context = context.overlaying("page", value: ["cursor": page.cursor, "size": paging.size ?? 20, "index": page.index])
         }
-        let request = ActionHTTPRequest.make(
+        let dataSource = service.dataSource, logger = service.context.logger
+        let response = await ActionHTTPRequest.send(
             method: operation.method,
             url: "\(value(operation.url, context))",
             headers: (operation.headers ?? [:]).mapValues { "\(value($0, context))" },
-            body: operation.body.map { value($0.value, context) }
-        )
-        let dataSource = service.dataSource
-        let response = await ActionHTTPRequest.perform(request, session: service.context.urlSession) { try await dataSource.prepareRequest($0) }
+            body: operation.body.map { value($0.value, context) },
+            appId: service.context.persistenceId,
+            session: service.context.urlSession,
+            onFailure: { logger.warning("operation '\(name)': \($0)") }
+        ) { try await dataSource.prepareRequest($0) }
         guard response.isSuccess else { return Answer(response: response, result: NSNull(), next: nil) }
         let answered = context.overlaying("response", value: response.dictionary)
         let next = operation.paging?.next.map { value($0, answered) }
