@@ -146,7 +146,7 @@ class CImageView: App8BaseView<DSL.Model.Component.Image.C>, CViewProtocol {
             let dataSource = viewModel.service.dataSource
             Task { [weak self] in
                 guard let data = try? await dataSource.getAsset(assetId: nil, assetName: name),
-                      let decoded = await ImageLoader.decodeForDisplay(data: data) else { return }
+                      let decoded = await ImageLoader.decodeForDisplay(data: data, name: name) else { return }
                 await MainActor.run {
                     loader.storeAsset(decoded, id: nil, name: name)
                     guard let self, self.lastLoadedImageKey == name else { return }
@@ -199,7 +199,7 @@ class CImageView: App8BaseView<DSL.Model.Component.Image.C>, CViewProtocol {
             let assetId = remoteAsset.id
             Task { [weak self] in
                 if let imageData = try? await dataSource.getAsset(assetId: assetId, assetName: resolvedName),
-                   let decoded = await ImageLoader.decodeForDisplay(data: imageData) {
+                   let decoded = await ImageLoader.decodeForDisplay(data: imageData, name: resolvedName) {
                     await MainActor.run {
                         loader.storeAsset(decoded, id: assetId, name: resolvedName ?? effectiveUrl)
                         self?.imageView.image = decoded

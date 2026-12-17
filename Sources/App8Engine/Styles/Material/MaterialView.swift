@@ -92,7 +92,7 @@ final class MaterialView: UIView {
                     }
                     // The author's tint wins over the pin's.
                     if let tint = tracked.tint { glass.tintColor = tint }
-                    v.effect = glass
+                    GlassGroupView.setEffect(glass, on: v)
                 }
             } else {
                 guard tracked.isRegularGlass else { continue }
@@ -676,12 +676,13 @@ final class MaterialView: UIView {
     static let tintViewTag = 0x7417
 
     static func applyTint(_ tint: UIColor?, to view: UIVisualEffectView) {
-        if #available(iOS 26.0, *), let glass = view.effect as? UIGlassEffect {
+        // Glass a group holds back (styles.md, Glass that merges) has its effect there.
+        if #available(iOS 26.0, *), let glass = (view.effect ?? GlassGroupView.heldEffect(of: view)) as? UIGlassEffect {
             guard glass.tintColor != tint else { return }
             let tinted = UIGlassEffect(style: .regular)
             tinted.isInteractive = glass.isInteractive
             tinted.tintColor = tint
-            view.effect = tinted
+            GlassGroupView.setEffect(tinted, on: view)
             return
         }
         let existing = view.contentView.viewWithTag(tintViewTag)

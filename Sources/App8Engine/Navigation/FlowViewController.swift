@@ -100,8 +100,8 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
         transition: DSL.Model.ScreenTransition.Resolved? = nil,
         animated: Bool = true
     ) async throws {
-        guard let navController = navController else {
-            // With a tab bar, navigation is handled by TabBarScreenViewController.
+        guard let navController = navController, !tabBarOnTop else {
+            // With a tab bar on top, navigation is handled by TabBarScreenViewController.
             return
         }
 
@@ -130,7 +130,7 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
 
     /// Pushes an already built screen (a context menu's) with `transition`.
     func pushBuiltScreen(_ screenVC: UIViewController, transition: DSL.Model.ScreenTransition.Resolved?) {
-        guard let navController else { return }
+        guard let navController, !tabBarOnTop else { return }
         let resolved = ScreenPush.transition(action: transition, screen: screenVC, context: context)
         ScreenPush.push(screenVC, on: navController, transition: resolved, coordinator: navTransitionCoordinator, animated: true, logger: context.logger)
     }
@@ -139,8 +139,60 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
     /// no transition. False when this flow has no stack of its own (a tab
     /// bar handles it) or is busy.
     func pushPrepared(_ screenVC: UIViewController) -> Bool {
-        guard let navController, presentedModal == nil, navController.transitionCoordinator == nil else { return false }
+        guard let navController, !tabBarOnTop, presentedModal == nil, navController.transitionCoordinator == nil else { return false }
         UIView.performWithoutAnimation { navController.pushViewController(screenVC, animated: false) }
+        return true
+    }
+
+    // MARK: - Push above the tab bar
+
+    /// True while the tab bar screen is what this flow shows (it handles
+    /// pushes and pops on its tabs' stacks).
+    private var tabBarOnTop: Bool {
+        guard let tabBarVC = tabBarScreenController else { return false }
+        return navController == nil || navController?.topViewController === tabBarVC
+    }
+
+    /// True while a screen pushed with `over: "tabs"` covers the tab bar screen.
+    var coversTabBar: Bool { tabBarScreenController != nil && navController != nil && !tabBarOnTop }
+
+    /// `over: "tabs"` (navigation.md, Push above the tab bar): the stack that
+    /// holds the tab bar screen, made on the first such push (the tab bar
+    /// moves into it without leaving the window). Nil without a tab bar
+    /// screen, so the push goes where it always did.
+    private func stackOverTabs() -> UINavigationController? {
+        guard let tabBarVC = tabBarScreenController else { return nil }
+        if let navController { return navController }
+        let nav = App8NavigationController()
+        nav.setNavigationBarHidden(true, animated: false)
+        navTransitionCoordinator.attach(to: nav)
+        addChild(nav)
+        nav.view.frame = view.bounds
+        nav.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.insertSubview(nav.view, aboveSubview: tabBarVC.view)
+        tabBarVC.willMove(toParent: nil)
+        tabBarVC.removeFromParent()
+        nav.setViewControllers([tabBarVC], animated: false)
+        nav.view.layoutIfNeeded()
+        nav.didMove(toParent: self)
+        navController = nav
+        return nav
+    }
+
+    /// A push with `over: "tabs"`: on the flow's stack, over the tab bar
+    /// screen; false when there is no tab bar screen (the caller pushes as usual).
+    func pushOverTabs(id: String, params: [String: Any], transition: DSL.Model.ScreenTransition.Resolved?, prepared: UIViewController? = nil) async throws -> Bool {
+        guard tabBarScreenController != nil else { return false }
+        let screenVC: UIViewController
+        if let prepared {
+            screenVC = prepared
+        } else {
+            let component = try await screenLoader.loadScreen(id: id)
+            screenVC = await appService.renderScreen(component, screenId: id, params: params.isEmpty ? nil : params)
+        }
+        guard let nav = stackOverTabs() else { return false }
+        let resolved = ScreenPush.transition(action: transition, screen: screenVC, context: context)
+        ScreenPush.push(screenVC, on: nav, transition: resolved, coordinator: navTransitionCoordinator, animated: true, logger: context.logger)
         return true
     }
 
@@ -154,7 +206,7 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
 
     /// The currently visible ScreenViewController in this flow's managed hierarchy.
     var visibleScreenViewController: ScreenViewController? {
-        if let tabBarVC = tabBarScreenController {
+        if let tabBarVC = tabBarScreenController, !coversTabBar {
             guard tabBarVC.selectedIndex < tabBarVC.viewControllers?.count ?? 0,
                   let selectedNav = tabBarVC.viewControllers?[tabBarVC.selectedIndex] as? UINavigationController
             else { return nil }
@@ -200,6 +252,7 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
         style: ModalPresentationStyle,
         detents: [DSL.Model.Action.SheetDetent]?,
         grabber: Bool? = nil,
+        appBackground: Bool = true,
         transition: DSL.Model.ScreenTransition.Resolved? = nil,
         animated: Bool = true,
         onFailure: (@MainActor () -> Void)? = nil,
@@ -231,6 +284,7 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
             params: params.isEmpty ? nil : params,
             context: context
         )
+        modalVC.drawsAppBackground = appBackground
         modalVC.onResult = onResult
 
         if let transition, transition.kind == .nativeZoom, let zoom = transition.nativeZoom {
@@ -401,8 +455,18 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
             await dismissAllModalsAndWait(animated: false)
         }
 
+        // `over: "tabs"` entries (and the ones after them) go on the flow's
+        // stack, over the tab bar screen; a route uncovers the tab bar first.
+        var plan = plan
+        var overTabs: [RoutePlan.Screen] = []
+        if tabBarScreenController != nil, let first = plan.pushes.firstIndex(where: { $0.overTabs }) {
+            overTabs = Array(plan.pushes[first...])
+            plan.pushes = Array(plan.pushes[..<first])
+        }
+        let uncovers = coversTabBar
+
         // Steps under a modal that closes last are not seen: no animation.
-        let stackAnimated = animated && !closesModalLast && plan.present == nil
+        let stackAnimated = animated && !closesModalLast && plan.present == nil && overTabs.isEmpty && !uncovers
 
         let nav: UINavigationController?
         if let tab = plan.tab {
@@ -451,6 +515,31 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
                     // in place (routes.md, What a route does): wait for the push.
                     if animateNow { await settleForRoute(nav) }
                 }
+            }
+        }
+
+        if !overTabs.isEmpty || uncovers, let tabBarVC = tabBarScreenController {
+            var screens: [UIViewController] = []
+            var lastDefault: DSL.Model.ScreenTransition.Resolved?
+            for push in overTabs {
+                let component = try await screenLoader.loadScreen(id: push.screenId)
+                screens.append(await appService.renderScreen(component, screenId: push.screenId, params: push.params.isEmpty ? nil : push.params))
+                lastDefault = resolveDefaultTransition(for: component)
+            }
+            if let nav = screens.isEmpty ? navController : stackOverTabs() {
+                await settleForRoute(nav)
+                var animate = animated && !closesModalLast && plan.present == nil
+                if let last = screens.last, let transition = overTabs.last?.transition ?? lastDefault {
+                    if transition.kind == DSL.Model.ScreenTransition.Resolved.Kind.none { animate = false }
+                    if animate, transition.kind == .custom || transition.kind == .shared { navTransitionCoordinator.register(transition, for: last) }
+                }
+                let stack = [tabBarVC] + screens
+                let animateNow = animate && nav.view.window != nil && nav.transitionCoordinator == nil
+                nav.setViewControllers(stack, animated: animateNow)
+                if nav.viewControllers.map(ObjectIdentifier.init) != stack.map(ObjectIdentifier.init) {
+                    UIView.performWithoutAnimation { nav.setViewControllers(stack, animated: false) }
+                }
+                if animateNow { await settleForRoute(nav) }
             }
         }
 

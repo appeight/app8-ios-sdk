@@ -61,7 +61,7 @@ extension App8Service: ImageFillLoading {
         case .asset(let name):
             guard !name.isEmpty else { return nil }
             if let data = try? await dataSource.getAsset(assetId: nil, assetName: name),
-               let image = await ImageLoader.decodeForDisplay(data: data) {
+               let image = await ImageLoader.decodeForDisplay(data: data, name: name) {
                 return image
             }
             return UIImage(named: name)
@@ -71,7 +71,7 @@ extension App8Service: ImageFillLoading {
             let effectiveURL = (relative == nil ? url : nil)
                 ?? (name.flatMap { $0.hasPrefix("http://") || $0.hasPrefix("https://") ? $0 : nil })
             if let data = try? await dataSource.getAsset(assetId: id, assetName: assetName),
-               let image = await ImageLoader.decodeForDisplay(data: data) {
+               let image = await ImageLoader.decodeForDisplay(data: data, name: assetName) {
                 return image
             }
             if let effectiveURL { return await imageLoader.loadImage(urlString: effectiveURL) }

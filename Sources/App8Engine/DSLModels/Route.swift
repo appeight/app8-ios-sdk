@@ -22,6 +22,8 @@ extension DSL.Model {
             let screen: String
             let params: [String: AnyCodableValue]?
             let transition: ScreenTransition?
+            /// "tabs": pushed on the flow's stack, over the tab bar screen (navigation.md, Push above the tab bar).
+            let over: String?
         }
 
         struct Present: Decodable, Sendable {

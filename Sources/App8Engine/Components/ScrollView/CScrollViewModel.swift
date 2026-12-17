@@ -24,6 +24,9 @@ extension DSL.Model.Component {
             let pagingEnabled: Bool?
             /// How an on-screen keyboard is dismissed while scrolling.
             let keyboardDismissMode: KeyboardDismissMode?
+            /// `false`: touches reach the content at once (no `delaysContentTouches`),
+            /// and a drag that starts on a button still scrolls (0.7.27). Default true.
+            let touchDelay: Bool?
             /// Deceleration rate after a scroll gesture ends.
             let decelerationRate: DecelerationRate?
             /// Optional auto-scroll (marquee/ticker) behavior.

@@ -7,6 +7,7 @@ struct RoutePlan {
         let screenId: String
         let params: [String: Any]
         let transition: DSL.Model.ScreenTransition.Resolved?
+        var overTabs = false
     }
 
     var tab: String?
@@ -195,7 +196,7 @@ final class RouteRouter {
         plan.tab = route.tab
         plan.popToRoot = route.popToRoot
         plan.pushes = route.push.map {
-            RoutePlan.Screen(screenId: $0.screen, params: resolveParams($0.params, scope: scope), transition: resolveTransition($0.transition))
+            RoutePlan.Screen(screenId: $0.screen, params: resolveParams($0.params, scope: scope), transition: resolveTransition($0.transition), overTabs: $0.over == "tabs")
         }
         if let present = route.present {
             let transition = resolveTransition(present.transition)

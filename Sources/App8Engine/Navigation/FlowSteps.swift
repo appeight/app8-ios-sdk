@@ -41,7 +41,7 @@ struct FlowDefinition {
                     var navigation: DSL.Model.Action?
                     if let screen {
                         var nav: [String: JSONValue] = ["type": .string("navigation"), "nextScreen": .string(screen)]
-                        for key in ["presentation", "transition", "params", "detents", "grabber"] { if let v = step[key] { nav[key] = v } }
+                        for key in ["presentation", "transition", "params", "detents", "grabber", "appBackground"] { if let v = step[key] { nav[key] = v } }
                         navigation = actions(.object(nav), logger: logger).first
                     }
                     steps.append(Step(id: stepId, screen: screen, run: run, when: step["when"].map(Self.any), navigation: navigation))

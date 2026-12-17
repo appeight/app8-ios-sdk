@@ -24,4 +24,24 @@ final class ImageDecodeTests: XCTestCase {
         let image = try XCTUnwrap(decoded, "an image the system cannot prepare still displays")
         XCTAssertEqual(image.size.width * image.scale, 24, accuracy: 0.5)
     }
+
+    /// A file named name@2x / name@3x holds that many pixels per point
+    /// (image.md, Pixel scale); other names one.
+    func testPixelScaleFromTheName() async throws {
+        XCTAssertEqual(ImageLoader.pixelScale(ofAssetName: "badge@3x.png"), 3)
+        XCTAssertEqual(ImageLoader.pixelScale(ofAssetName: "icons/badge@2x"), 2)
+        XCTAssertEqual(ImageLoader.pixelScale(ofAssetName: "badge.png"), 1)
+        XCTAssertEqual(ImageLoader.pixelScale(ofAssetName: "badge@3x-old.png"), 1)
+        XCTAssertEqual(ImageLoader.pixelScale(ofAssetName: nil), 1)
+        let png = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24), format: {
+            let f = UIGraphicsImageRendererFormat(); f.scale = 1; return f
+        }()).image { ctx in UIColor.red.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 24)) }.pngData())
+        let decodedThree = await ImageLoader.decodeForDisplay(data: png, name: "dot@3x.png")
+        let three = try XCTUnwrap(decodedThree)
+        XCTAssertEqual(three.size.width, 8, accuracy: 0.01)
+        XCTAssertEqual(three.scale, 3)
+        let decodedOne = await ImageLoader.decodeForDisplay(data: png, name: "dot.png")
+        let one = try XCTUnwrap(decodedOne)
+        XCTAssertEqual(one.size.width, 24, accuracy: 0.01)
+    }
 }

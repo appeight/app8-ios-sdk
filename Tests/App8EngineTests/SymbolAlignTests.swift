@@ -37,7 +37,7 @@ final class SymbolAlignTests: XCTestCase {
     }
 
     /// The native label: the text with its font, kern and paragraph style,
-    /// then `NSAttributedString(attachment:)` with nothing else on it.
+    /// then `NSAttributedString(attachment:)` with only the system font at the symbol's size.
     private func nativeSize(font: UIFont) throws -> CGSize {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineHeightMultiple = 0.91
@@ -45,7 +45,11 @@ final class SymbolAlignTests: XCTestCase {
         let text = NSMutableAttributedString(string: "Anna Berg", attributes: [.font: font, .kern: -0.25, .paragraphStyle: paragraph])
         let config = UIImage.SymbolConfiguration(pointSize: 25 * 0.72, weight: font.inlineSymbolWeight)
         let image = try XCTUnwrap(UIImage(systemName: "checkmark.seal.fill", withConfiguration: config))
-        text.append(NSAttributedString(attachment: NSTextAttachment(image: image.withTintColor(.systemBlue, renderingMode: .alwaysOriginal))))
+        // The symbol's character with the system font at the symbol's size: UIKit
+        // draws a symbol attachment at its character's font size.
+        let symbol = NSMutableAttributedString(attachment: NSTextAttachment(image: image.withTintColor(.systemBlue, renderingMode: .alwaysOriginal)))
+        symbol.addAttribute(.font, value: UIFont.systemFont(ofSize: 25 * 0.72), range: NSRange(location: 0, length: symbol.length))
+        text.append(symbol)
         let plain = UILabel()
         plain.attributedText = text
         return plain.sizeThatFits(CGSize(width: 1000, height: 1000))
@@ -58,7 +62,7 @@ final class SymbolAlignTests: XCTestCase {
         let (attachment, attrs) = try XCTUnwrap(runs.first)
         XCTAssertEqual(attachment.bounds, .zero, "bounds left unset: UIKit places the image")
         XCTAssertEqual(Set(attrs.keys), [.attachment, .font], "no kern or paragraph style on the attachment")
-        XCTAssertEqual((attrs[.font] as? UIFont)?.pointSize, 17, "a UILabel's default font, not the text's")
+        XCTAssertEqual((attrs[.font] as? UIFont)?.pointSize ?? 0, 18, accuracy: 0.001, "the system font at the symbol's point size, not the text's")
         XCTAssertFalse(label.attributedText?.string.contains("\u{2060}") ?? true, "no word joiner")
         let ours = label.sizeThatFits(CGSize(width: 1000, height: 1000))
         let native = try nativeSize(font: font)

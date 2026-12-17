@@ -178,6 +178,7 @@ class CScrollViewView: App8BaseView<DSL.Model.Component.ScrollView.C>, CViewProt
         if let dismissMode = props.keyboardDismissMode {
             scrollView.keyboardDismissMode = dismissMode.ui
         }
+        scrollView.applyTouchDelay(props.touchDelay ?? true)
         if let decelerationRate = props.decelerationRate {
             scrollView.decelerationRate = decelerationRate.ui
         }
@@ -846,6 +847,12 @@ extension CScrollViewView: NestedScrollStateRestorable {
 /// zoomable page inside a horizontal paging collection still swipes pages.
 final class App8ZoomingScrollView: UIScrollView {
 
+    /// `touchDelay: false`: a drag that starts on a control still scrolls.
+    var cancelsControlTouches = false
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        cancelsControlTouches || super.touchesShouldCancel(in: view)
+    }
+
     var passesEdgePansToPager = false
     /// `stretchesTopChild`: the pull-down at the top belongs to this scroll view
     /// (a zoom transition's interactive dismiss must not take it).
@@ -926,5 +933,15 @@ final class App8ZoomingScrollView: UIScrollView {
             return false
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+}
+
+extension UIScrollView {
+    /// `touchDelay` (scroll-view.md, collections.md, 0.7.27): `false` turns off
+    /// `delaysContentTouches` and lets a drag that starts on a control scroll.
+    func applyTouchDelay(_ delay: Bool) {
+        delaysContentTouches = delay
+        if let own = self as? App8ZoomingScrollView { own.cancelsControlTouches = !delay }
+        if let own = self as? App8CollectionView { own.cancelsControlTouches = !delay }
     }
 }

@@ -1130,6 +1130,10 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
 
     @objc private func handleNavigationRequest(_ notification: Notification) {
         guard let request = notification.object as? NavigationRequest else { return }
+        // A push with `over: "tabs"`, and everything while such a screen covers
+        // this one, belongs to the flow's stack (FlowViewController).
+        if case .push = request.type, request.overTabs { return }
+        if let stack = navigationController, stack.topViewController !== self { return }
 
         // A screen built ahead (context menu preview tap): pushed now, in the
         // preview's commit, so the expansion dissolves straight into it.

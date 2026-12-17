@@ -100,6 +100,50 @@ final class Batch6Tests: XCTestCase {
         XCTAssertEqual(members.filter { !$0.isHidden }.count, 1)
     }
 
+    /// A tinted glass keeps its tint in a group, including a tint set
+    /// after the group took the glass and before it drew it.
+    func testGlassGroupKeepsEachGlassTint() throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("iOS 26 glass") }
+        let harness = RenderHarness()
+        let tinted = ##"{ "id": "g", "type": "visualEffect", "content": { "glass": "normal", "tint": "#F3E6C8CC" } }, { "id": "c", "type": "corner", "content": { "radius": "capsule" } }"##
+        let plain = #"{ "id": "g", "type": "visualEffect", "content": { "glass": "normal" } }, { "id": "c", "type": "corner", "content": { "radius": "capsule" } }"#
+        try render("""
+        { "type": "view", "id": "root", "content": { "layout": { "width": 390, "height": 844 }, "children": [
+          { "type": "view", "id": "group", "content": {
+            "layout": { "top": 100, "leading": 20, "width": 300, "height": 50 },
+            "style": { "material": [ { "id": "gg", "type": "visualEffect", "content": { "glassGroup": true, "spacing": 12 } } ] },
+            "children": [
+              { "type": "view", "id": "a", "content": { "layout": { "leading": 0, "top": 0, "width": 120, "height": 50 }, "style": { "material": [ \(tinted) ] } } },
+              { "type": "view", "id": "b", "content": { "layout": { "leading": 150, "top": 0, "width": 120, "height": 50 }, "style": { "material": [ \(plain) ] } } }
+            ] } }
+        ] } }
+        """, store: VariableStore(), harness: harness)
+        harness.drain(0.3)
+        harness.superview.layoutIfNeeded()
+        let group = try XCTUnwrap(all(harness.superview).compactMap { $0 as? GlassGroupView }.first)
+        let members = group.contentView.subviews.compactMap { $0 as? UIVisualEffectView }.sorted { $0.frame.minX < $1.frame.minX }
+        XCTAssertEqual(members.count, 2)
+        let first = try XCTUnwrap(members.first?.effect as? UIGlassEffect)
+        let second = try XCTUnwrap(members.last?.effect as? UIGlassEffect)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        try XCTUnwrap(first.tintColor, "the tinted glass keeps its tint in the group").getRed(&r, green: &g, blue: &b, alpha: &a)
+        XCTAssertEqual(r, 0xF3 / 255, accuracy: 0.01)
+        XCTAssertEqual(a, 0xCC / 255, accuracy: 0.01)
+        XCTAssertNil(second.tintColor)
+
+        // A tint set on held glass (not drawn yet) is what the group draws.
+        let owner = UIView(frame: .zero)
+        try XCTUnwrap(view("b", in: harness)).addSubview(owner)
+        let held = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+        group.adopt(held, owner: owner)
+        XCTAssertNil(held.effect, "held back until it has a size")
+        MaterialView.applyTint(.red, to: held)
+        XCTAssertNil(held.effect)
+        owner.frame = CGRect(x: 0, y: 0, width: 40, height: 40)
+        group.place()
+        XCTAssertEqual((held.effect as? UIGlassEffect)?.tintColor, .red)
+    }
+
     /// `scrollToItem` with `section` on a `groupBy` list: by a number and by a
     /// text, the target set before the data comes and after.
     private func groupedList(groupBy: String, target: String, header: Bool = true) -> String {

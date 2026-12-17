@@ -441,6 +441,10 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             } catch {
                 service.context.logger.error("Failed to define variables for '\(componentPath)': \(error)")
             }
+            // `onChange` (variables.md): run here, in this component's scope.
+            for c in VariableChangeActions.observe(effectiveDefinitions, in: variableStore, run: { [weak self] actions, scope in
+                for action in actions { self?.executeAction(action, context: scope) }
+            }) { cancellables.insert(c) }
             // After every variable exists: the params may read them.
             for (name, definition) in variables {
                 guard let query = definition.query else { continue }
@@ -1181,9 +1185,11 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                             type: .presentModal(screenId: nextScreen, params: resolvedParams, style: style, detents: action.detents, grabber: action.grabber),
                             transition: zoomTransition
                         )
+                        request.appBackground = action.appBackground
                         request.onResult = resultHandler(action, context: context, store: store)
                     } else {
                         request = NavigationRequest(type: .push(screenId: nextScreen, params: resolvedParams), transition: zoomTransition)
+                        request.overTabs = action.over == "tabs"
                         // A menu item's push of the screen built while the menu was open.
                         request.preparedScreen = service.context.takePreparedPush(screenId: nextScreen, params: resolvedParams)
                     }
@@ -1207,6 +1213,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                         ),
                         transition: actionTransition
                     )
+                    request.appBackground = action.appBackground
                     request.onResult = resultHandler(action, context: context, store: store)
                     let onFailure = action.onFailure?.actions ?? []
                     let failureContext = context ?? getVariableContext()
@@ -1225,14 +1232,16 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                         detents: action.detents,
                         grabber: action.grabber
                     ))
+                    request.appBackground = action.appBackground
                     request.onResult = resultHandler(action, context: context, store: store)
                     NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
                 } else {
                     // Push. A nil transition lets the container apply the screen/app default.
-                    let request = NavigationRequest(
+                    var request = NavigationRequest(
                         type: .push(screenId: nextScreen, params: resolvedParams),
                         transition: actionTransition
                     )
+                    request.overTabs = action.over == "tabs"
                     NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
                 }
                 didPost = true
@@ -1305,25 +1314,28 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             service.context.focusManager.dismissKeyboard()
 
         case .showAlert:
-            let title = action.alertTitle.map { resolvePropertyToString($0) }
-            let message = action.alertMessage.map { resolvePropertyToString($0) }
+            let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
+            let title = action.alertTitle.map { AlertButtons.text($0, ctx) { [weak self] raw, scope in self?.resolveProperty(raw, context: scope) ?? raw } }
+            let message = action.alertMessage.map { AlertButtons.text($0, ctx) { [weak self] raw, scope in self?.resolveProperty(raw, context: scope) ?? raw } }
             let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
 
-            if let alertActions = action.alertActions {
-                for alertAction in alertActions {
-                    let style: UIAlertAction.Style
-                    switch alertAction.style {
-                    case .cancel: style = .cancel
-                    case .destructive: style = .destructive
-                    default: style = .default
-                    }
-                    alert.addAction(UIAlertAction(title: alertAction.title, style: style) { [weak self] _ in
-                        for followUp in alertAction.actions {
-                            self?.executeAction(followUp)
-                        }
-                    })
+            let buttons = AlertButtons.make(action.alertActions?.items ?? [], context: ctx) { [weak self] raw, scope in
+                self?.resolveProperty(raw, context: scope) ?? raw
+            }
+            for button in buttons {
+                let style: UIAlertAction.Style
+                switch button.style {
+                case .cancel: style = .cancel
+                case .destructive: style = .destructive
+                default: style = .default
                 }
-            } else {
+                alert.addAction(UIAlertAction(title: button.title, style: style) { [weak self] _ in
+                    for followUp in button.actions {
+                        self?.executeAction(followUp, context: button.context, store: store)
+                    }
+                })
+            }
+            if buttons.isEmpty {
                 alert.addAction(UIAlertAction(title: "OK", style: .default))
             }
 
@@ -1518,6 +1530,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
     }
 
     // `request` and `cancelRequest`: CBaseViewModel+Requests.swift.
+
 }
 
 // MARK: - Operations

@@ -110,6 +110,35 @@ final class AppBackgroundTests: XCTestCase {
         XCTAssertEqual(color(at: probe, in: window), Self.appColor, "a full-screen modal shows it too")
     }
 
+    /// `appBackground: false` on a sheet: no copy of the app background behind its
+    /// screens, and a clear modal view, so the system's sheet material shows.
+    func testSheetWithoutAppBackground() async throws {
+        let window = try await start(Self.envelope(background: true, start: "tabs"))
+        defer { window.rootViewController = nil }
+        var request = NavigationRequest(type: .presentModal(screenId: "other", params: [:], style: .sheet, detents: nil, grabber: nil))
+        request.appBackground = false
+        NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
+        try await settle(nil, count: 0)
+        let modal = try XCTUnwrap(window.rootViewController?.presentedViewController as? ModalViewController)
+        XCTAssertFalse(modal.drawsAppBackground)
+        XCTAssertFalse(views(modal.view).contains { $0.accessibilityIdentifier == "app8.appBackground" }, "no copy of the app background")
+        XCTAssertEqual(modal.view.backgroundColor, .clear)
+        // The default keeps the copy (a fresh app: a sheet does not go away in a logic test).
+        window.rootViewController = nil
+        let second = try await start(Self.envelope(background: true, start: "tabs"))
+        defer { second.rootViewController = nil }
+        NotificationCenter.default.post(name: .app8NavigationRequest, object: NavigationRequest(type: .presentModal(screenId: "other", params: [:], style: .sheet, detents: nil, grabber: nil)))
+        try await settle(nil, count: 0)
+        let plain = try XCTUnwrap(second.rootViewController?.presentedViewController as? ModalViewController)
+        XCTAssertTrue(plain !== modal && plain.drawsAppBackground)
+        XCTAssertTrue(views(plain.view).contains { $0.accessibilityIdentifier == "app8.appBackground" })
+    }
+
+    func testAppBackgroundFalseDecodes() throws {
+        let action = try JSONDecoder().decode(DSL.Model.Action.self, from: Data(#"{ "type": "navigation", "nextScreen": "x", "presentation": "sheet", "appBackground": false }"#.utf8))
+        XCTAssertEqual(action.appBackground, false)
+    }
+
     func testATabWithItsOwnBackgroundCoversIt() async throws {
         let window = try await start(Self.envelope(background: true, start: "tabs", initialTab: "b"))
         defer { window.rootViewController = nil }

@@ -41,10 +41,6 @@ enum InlineSymbols {
     /// touches. Default-ignorable, so it draws nothing and has no width.
     static let wordJoiner = "\u{2060}"
 
-    /// The font a UILabel gives a character that has none: an `align:
-    /// "baseline"` attachment's, as in a native label.
-    static let nativeAttachmentFont = UIFont.systemFont(ofSize: 17)
-
     /// The default space between a symbol and a character it touches, in em.
     static let defaultSpacing: CGFloat = 0.25
 
@@ -126,15 +122,17 @@ enum InlineSymbols {
             let group = NSMutableAttributedString()
             // `align: "baseline"` symbols are what NSAttributedString(attachment:)
             // gives in a UILabel: a U+FFFC with the attachment, no kern or
-            // paragraph style of its own and no word joiners around it. A
-            // UILabel draws a character without a font in its default font
-            // (the system font at 17 pt), not the text's: that font is set
-            // here, so the label's own `font` (the style's) does not fill it.
+            // paragraph style of its own and no word joiners around it. UIKit
+            // draws a symbol image attachment at its character's font size, not
+            // at the image's point size (measured: an 18 pt image under no font
+            // draws 17 pt, the label's default; under a 30 pt font, 30 pt), so the
+            // character carries the system font at the symbol's point size
+            // (scale x the text's size) and nothing else.
             if touchesBefore, !drawn[0].0.baseline { group.append(joiner) }
             for (i, (symbol, attachment)) in drawn.enumerated() {
                 if symbol.baseline {
                     let native = NSMutableAttributedString(attachment: attachment)
-                    native.addAttribute(.font, value: nativeAttachmentFont, range: NSRange(location: 0, length: native.length))
+                    native.addAttribute(.font, value: UIFont.systemFont(ofSize: max(0.5, fontSize * max(0, symbol.scale))), range: NSRange(location: 0, length: native.length))
                     group.append(native)
                     continue
                 }
