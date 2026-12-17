@@ -520,6 +520,7 @@ class CScrollViewView: App8BaseView<DSL.Model.Component.ScrollView.C>, CViewProt
         if newWindow == nil {
             stopAutoScrollDisplayLink()
         }
+        keyboardFollower?.scrollerMoves(toWindow: newWindow)
     }
 
     /// Installs the duplicated marquee content (if `infinite`) and starts the

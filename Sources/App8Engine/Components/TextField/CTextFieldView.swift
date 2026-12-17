@@ -18,6 +18,8 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
     override var intrinsicContentSource: UIView? { textField }
 
     private var viewModel: CTextFieldViewModel?
+    /// The screen's focus manager, kept weakly: no `service` read in late UIKit callbacks.
+    private weak var focusManager: FocusManager?
     private var cancellables = Set<AnyCancellable>()
     private var placeholderStyle: DSL.Model.Style.TextModel?
 
@@ -98,6 +100,7 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
 
         textField.text = viewModel.currentText
 
+        focusManager = viewModel.service.context.focusManager
         viewModel.service.context.focusManager.register(id: viewModel.componentPath, view: self)
         viewModel.startEventTriggers()
     }
@@ -205,29 +208,33 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
         if viewModel.currentProperties.advanceWhenFull == true,
            let maxLength = viewModel.currentProperties.maxLength,
            text.count >= maxLength {
-            viewModel.service.context.focusManager.focusNext()
+            focusManager?.focusNext()
         }
     }
 
     // MARK: - UITextFieldDelegate
 
     func textFieldDidBeginEditing(_ textField: UITextField) {
+        // The screen can be gone already (UIKit ends editing as it leaves the window).
+        guard viewModel?.serviceIsAlive == true else { return }
         viewModel?.fireTrigger(.focus)
         viewModel?.executeAction(for: .onFocus)
         if let id = focusableId {
-            viewModel?.service.context.focusManager.didFocus(id: id)
+            focusManager?.didFocus(id: id)
         }
     }
 
     func textFieldDidEndEditing(_ textField: UITextField) {
+        if focusManager?.currentFocusId == focusableId {
+            focusManager?.didFocus(id: nil)
+        }
+        // The screen can be gone already (UIKit ends editing as it leaves the window).
+        guard viewModel?.serviceIsAlive == true else { return }
         viewModel?.flushBoundText()
         if editsRefused { textField.isEnabled = false }
         if editsRefused { viewModel?.followDisabledState(enabled: false, focused: false) }
         viewModel?.fireTrigger(.blur)
         viewModel?.executeAction(for: .onBlur)
-        if viewModel?.service.context.focusManager.currentFocusId == focusableId {
-            viewModel?.service.context.focusManager.didFocus(id: nil)
-        }
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
@@ -361,7 +368,7 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
     override func removeFromSuperview() {
         viewModel?.cancelEventTriggers()
         if let id = focusableId {
-            viewModel?.service.context.focusManager.unregister(id: id, view: self)
+            focusManager?.unregister(id: id, view: self)
         }
         cancellables.removeAll()
         super.removeFromSuperview()

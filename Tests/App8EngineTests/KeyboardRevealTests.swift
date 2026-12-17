@@ -218,4 +218,57 @@ final class KeyboardRevealTests: XCTestCase {
         XCTAssertLessThanOrEqual(frame.maxY, lifted.maxY + 0.5, "the field shows above the lifted bottom")
         XCTAssertEqual(frame.maxY + 32, lifted.maxY, accuracy: 1, "with the gap, once")
     }
+
+    /// A scroll view that outlives its screen's service (popped while the keyboard
+    /// goes down): a keyboard notification and a focus change reach it and nothing
+    /// reads the released service.
+    func testAScrollViewWhoseServiceIsGoneIgnoresTheKeyboardAndFocus() throws {
+        let context = App8Context()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.makeKeyAndVisible()
+        let host = UIView(frame: window.bounds)
+        window.addSubview(host)
+        weak var released: App8Service?
+        var scroll: App8ZoomingScrollView?
+        var fieldId: String?
+        try autoreleasepool {
+            let service = App8Service(publicDataSource: GoneServiceDataSource(), context: context)
+            let component = try JSONDecoder().decode(DSL.Model.Component.Any.self, from: Data(Self.formJSON(count: 14).utf8))
+            service.renderComponent(component, superview: host)
+            host.layoutIfNeeded()
+            scroll = Self.first(App8ZoomingScrollView.self, in: host)
+            fieldId = context.focusManager.otherFocusableViews.first.flatMap { context.focusManager.registeredFocusId(of: $0) }
+            released = service
+        }
+        XCTAssertNil(released, "the service is gone")
+        XCTAssertNotNil(scroll, "the scroll view is still in the window")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let screen = window.convert(window.bounds, to: window.screen.coordinateSpace)
+        NotificationCenter.default.post(
+            name: UIResponder.keyboardWillHideNotification, object: nil,
+            userInfo: [UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: screen.maxY, width: screen.width, height: 336)),
+                       UIResponder.keyboardAnimationDurationUserInfoKey: 0.0,
+                       UIResponder.keyboardAnimationCurveUserInfoKey: UInt(7)])
+        if let fieldId { context.focusManager.didFocus(id: fieldId) }
+        context.focusManager.didFocus(id: "somewhere-else")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        host.removeFromSuperview()
+    }
+
+    private static func first<T: UIView>(_ type: T.Type, in root: UIView) -> T? {
+        if let match = root as? T { return match }
+        for sub in root.subviews { if let found = first(type, in: sub) { return found } }
+        return nil
+    }
+}
+
+private final class GoneServiceDataSource: App8DataSource, @unchecked Sendable {
+    func getApp() async throws -> Data { Data() }
+    func getStyles() async throws -> [Data] { [] }
+    func getComponents() async throws -> [Data] { [] }
+    func getComponent(componentId: String) async throws -> Data { Data() }
+    func getAsset(assetId: String?, assetName: String?) async throws -> Data? { nil }
+    func getScreen(screenId: String) async throws -> Data { Data() }
+    func getDatasource(screenId: String, datasourceId: String) async throws -> Data { Data() }
 }

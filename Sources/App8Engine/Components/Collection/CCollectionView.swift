@@ -1251,6 +1251,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        keyboardFollower?.scrollerMoves(toWindow: window)
         guard window != nil, remeasureOnWindow else { return }
         remeasureOnWindow = false
         // Only the cells on screen measured before their text bound.
@@ -3091,7 +3092,10 @@ extension CCollectionView: UIGestureRecognizerDelegate {
             identities[s].insert(id, at: destinationIndexPath.item)
         }
         let (from, to) = (sourceIndexPath.item, destinationIndexPath.item)
+        let alive = viewModel?.serviceLiveness()
         DispatchQueue.main.async { [weak self] in
+            // The screen's service may be gone one turn later.
+            guard alive?() == true else { return }
             self?.viewModel?.commitReorder(from: from, to: to)
             // Item view models are cached by index: the moved cells still hold
             // their old places' models. Bind every cell to its place again.
@@ -3110,6 +3114,3 @@ extension CCollectionView: UIGestureRecognizerDelegate {
         return target
     }
 }
-        let alive = viewModel?.serviceLiveness()
-            // The screen's service may be gone one turn later.
-            guard alive?() == true else { return }

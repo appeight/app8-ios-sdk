@@ -92,12 +92,17 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
 
     let component: Component
     unowned let service: ComponentService
+    /// The same service, weak: callbacks that UIKit can deliver after the screen's
+    /// service is gone (a field ending editing as its screen pops, the keyboard
+    /// going down) check it before they reach `service`.
+    private weak var weakService: ComponentService?
+    var serviceIsAlive: Bool { weakService != nil }
 
     /// Whether `service` is still there, for work that runs after an async hop:
     /// `service` is unowned, and a screen's service can go before a view
     /// holding this view model does. Read it before the hop, call it after.
     func serviceLiveness() -> () -> Bool {
-        weak var held: ComponentService? = service
+        weak var held: ComponentService? = weakService
         return { held != nil }
     }
 
@@ -389,6 +394,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         }
         self.component = c
         self.service = service
+        self.weakService = service
         self.componentPath = componentPath
 
         let parent = parentVariableStore ?? service.appVariableStore

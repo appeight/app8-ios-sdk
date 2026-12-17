@@ -86,6 +86,9 @@ final class KeyboardFollower {
     private weak var scrollView: UIScrollView?
     private weak var content: UIView?
     private weak var focusManager: FocusManager?
+    /// Weak: a scroller can outlive its screen's service and context (popped
+    /// while the keyboard goes down); nothing here reaches them through `service`.
+    private weak var context: App8Context?
     private let isActive: () -> Bool
     private let room: () -> CGFloat
     private let setRoom: (CGFloat) -> Void
@@ -101,13 +104,26 @@ final class KeyboardFollower {
         self.scrollView = scrollView
         self.content = content
         self.focusManager = context.focusManager
+        self.context = context
         self.isActive = isActive
         self.room = room
         self.setRoom = setRoom
-        let keyboard = context.keyboardService
-        keyboardEndFrame = keyboard.plainAnimationItem.frame
+        keyboardEndFrame = context.keyboardService.plainAnimationItem.frame
         Self.followers.setObject(self, forKey: scrollView)
-        cancellables.append(context.focusManager.focusChange
+        subscribe()
+    }
+
+    /// The scroller left its window (its subscriptions end) or came back (they
+    /// start again from the weak references).
+    func scrollerMoves(toWindow window: UIWindow?) {
+        if window == nil { cancellables.removeAll() } else if cancellables.isEmpty { subscribe() }
+    }
+
+    private func subscribe() {
+        cancellables.removeAll()
+        guard let context, let focusManager else { return }
+        keyboardEndFrame = context.keyboardService.plainAnimationItem.frame
+        cancellables.append(focusManager.focusChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] focusedId in
                 guard focusedId != nil else { return }
