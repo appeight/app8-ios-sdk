@@ -16,6 +16,11 @@ final class CCollectionCell: UICollectionViewCell {
 
     /// Whether this cell should self-size its width (horizontal collections with estimatedItemWidth)
     var selfSizesWidth = false
+    /// The cell's height comes from its content (a vertical, grid, flow or
+    /// masonry collection without a fixed item height): a collection inside
+    /// with no height of its own sizes to its content, as in a vertical scroll
+    /// view (collections.md, "Nested Collections"). Set before `configure`.
+    var heightFollowsContent = false
 
     /// `flow` collections: the cell hugs its content's width and height,
     /// its width capped at the line width (collections.md, "Flow").

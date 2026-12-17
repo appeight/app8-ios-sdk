@@ -91,9 +91,9 @@ class CPickerView: App8BaseView<DSL.Model.Component.Picker.C>, CViewProtocol {
         let style = viewModel.currentStyle
         let button: UIButton
         if style?.usesPullDownLook == true {
-            button = UIButton(configuration: Self.pullDownConfiguration(style: style))
+            button = MenuButton(configuration: Self.pullDownConfiguration(style: style))
         } else {
-            button = UIButton(type: .system)
+            button = MenuButton(type: .system)
         }
         button.showsMenuAsPrimaryAction = true
         button.changesSelectionAsPrimaryAction = viewModel.currentProperties.showsCheckmark ?? true

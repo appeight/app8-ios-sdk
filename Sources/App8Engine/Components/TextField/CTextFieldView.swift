@@ -35,7 +35,17 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
     }
 
     func resignFocus() {
+        resigningOnPurpose = true
         textField.resignFirstResponder()
+        resigningOnPurpose = false
+    }
+
+    /// A blur the app asked for: a menu that is open does not hold the focus then.
+    private var resigningOnPurpose = false
+
+    /// An opening or open menu leaves the focus here (MenuPresence).
+    func textFieldShouldEndEditing(_ textField: UITextField) -> Bool {
+        resigningOnPurpose || !MenuPresence.isOpen
     }
 
     // MARK: - Setup
@@ -227,7 +237,9 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
         viewModel?.flushBoundText()
         viewModel?.executeAction(for: .onSubmit)
         viewModel?.executeAction(for: .tap)
+        resigningOnPurpose = true
         textField.resignFirstResponder()
+        resigningOnPurpose = false
         return true
     }
 

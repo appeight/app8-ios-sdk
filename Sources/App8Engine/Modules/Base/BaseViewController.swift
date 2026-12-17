@@ -44,6 +44,8 @@ class BaseViewController: UIViewController, BaseViewControllerProtocol {
         // Dismisses the keyboard on any tap without consuming it: cancelling
         // touches would swallow every cell selection (`onItemTap`) underneath.
         tapGR.cancelsTouchesInView = false
+        // A tap that opens a menu leaves the keyboard up (MenuPresence).
+        tapGR.delegate = KeyboardTapFilter.shared
         view.addGestureRecognizer(tapGR)
         tapGR.publisher(for: \.state)
             .filter { $0 == .ended }

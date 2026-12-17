@@ -117,46 +117,69 @@ class CScrollViewView: App8BaseView<DSL.Model.Component.ScrollView.C>, CViewProt
 
     // MARK: - Auto-scroll to Focused Input
 
+    /// The keyboard's last end frame, in screen coordinates (zero: down).
+    private var keyboardEndFrame: CGRect = .zero
+
+    /// scroll-view.md, "The keyboard": the keyboard's room at the bottom and
+    /// the focused field brought into view, on focus and on every keyboard
+    /// frame change, with the keyboard's own duration and curve.
     private func setupAutoScrollToFocus() {
-        guard let focusManager = viewModel?.service.context.focusManager else { return }
-        focusCancellable = focusManager.focusChange
+        guard let viewModel, focusCancellable == nil else { return }
+        let keyboard = viewModel.service.context.keyboardService
+        keyboardEndFrame = keyboard.plainAnimationItem.frame
+        focusCancellable = viewModel.service.context.focusManager.focusChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] focusedId in
-                guard let self, let focusedId else { return }
-                self.scrollToFocusedView(id: focusedId)
+                guard let self, focusedId != nil else { return }
+                self.followKeyboard(duration: 0.25, curve: .curveEaseInOut)
+            }
+        keyboardCancellable = keyboard.keyboardAnimationItem
+            .sink { [weak self] item in
+                guard let self else { return }
+                self.keyboardEndFrame = item.frame
+                // One turn later: a sheet takes its place for the keyboard
+                // in the same notification, and its frame is read here.
+                DispatchQueue.main.async { [weak self] in
+                    self?.followKeyboard(duration: item.duration ?? 0.25, curve: item.curve ?? .curveEaseInOut)
+                }
             }
     }
 
-    private func scrollToFocusedView(id: String) {
-        guard let viewModel else { return }
+    /// The focused field when it lies inside this scroll view's content.
+    private func focusedFieldInContent() -> UIView? {
+        guard let view = viewModel?.service.context.focusManager.focusedView,
+              view.isDescendant(of: scrollContentView) else { return nil }
+        return view
+    }
 
-        guard let focusedView = viewModel.service.componentRegistry.viewRegistry.view(forId: id),
-              focusedView.isDescendant(of: scrollContentView) else {
-            return
+    private func followKeyboard(duration: TimeInterval, curve: UIView.AnimationOptions) {
+        guard let viewModel, scrollsVertically, !zoomMode, let window = scrollView.window else { return }
+        let keyboardInWindow = keyboardEndFrame.height > 0
+            ? window.convert(keyboardEndFrame, from: window.screen.coordinateSpace) : .zero
+        let field = focusedFieldInContent()
+        // The room is kept while the keyboard is up and a field of this
+        // scroll view has the focus; it goes with the keyboard.
+        let covered = field == nil && scrollView.keyboardRoom == 0 ? 0
+            : KeyboardReveal.overlap(scrollFrame: scrollView.convert(scrollView.bounds, to: window), keyboardFrame: keyboardInWindow)
+        // The safe area UIKit already adds at the bottom lies under the keyboard too.
+        let systemBottom = max(0, scrollView.adjustedContentInset.bottom - scrollView.contentInset.bottom)
+        let room = max(0, covered - systemBottom)
+        let target: CGFloat? = field.flatMap { field in
+            let frame = field.convert(field.bounds, to: scrollView)
+            let others = viewModel.service.context.focusManager.otherFocusableViews
+                .filter { $0.window != nil && !$0.isHidden && $0.isDescendant(of: scrollContentView) }
+                .map { $0.convert($0.bounds, to: scrollView) }
+            let gap = KeyboardReveal.gapToNext(below: frame, among: others) ?? 0
+            return KeyboardReveal.offset(
+                showing: frame, gapBelow: gap, offset: scrollView.contentOffset.y, height: scrollView.bounds.height,
+                topInset: scrollView.adjustedContentInset.top,
+                bottomInset: scrollView.adjustedContentInset.bottom - scrollView.keyboardRoom + room,
+                contentHeight: scrollView.contentSize.height)
         }
-
-        let keyboardHeight = viewModel.service.context.keyboardService.currentHeight
-        let frameInScrollView = focusedView.convert(focusedView.bounds, to: scrollView)
-
-        let visibleHeight = scrollView.bounds.height - keyboardHeight
-        let visibleRect = CGRect(
-            x: scrollView.contentOffset.x,
-            y: scrollView.contentOffset.y,
-            width: scrollView.bounds.width,
-            height: visibleHeight
-        )
-
-        if visibleRect.contains(frameInScrollView) {
-            return
-        }
-
-        let padding: CGFloat = 20
-        var targetRect = frameInScrollView
-        targetRect.size.height += padding
-
-        // Delay lets the keyboard animation start before scrolling.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            self?.scrollView.scrollRectToVisible(targetRect, animated: true)
+        guard abs(room - scrollView.keyboardRoom) > 0.5 || target != nil else { return }
+        UIView.animate(withDuration: duration, delay: 0, options: [curve, .beginFromCurrentState, .allowUserInteraction]) {
+            self.scrollView.keyboardRoom = room
+            if let target { self.scrollView.contentOffset.y = target }
         }
     }
 
@@ -919,10 +942,20 @@ final class App8ZoomingScrollView: UIScrollView {
         }
     }
 
+    /// The part of the scroll view the keyboard covers, beyond the safe area
+    /// UIKit adds (scroll-view.md, "The keyboard"): extra bottom room while a
+    /// field inside has the focus and the keyboard is up.
+    var keyboardRoom: CGFloat = 0 {
+        didSet { if abs(oldValue - keyboardRoom) > 0.01 { updateManagedBottomInset() } }
+    }
+
     func updateManagedBottomInset() {
-        guard managesBottomInset, insetAdjustmentMode != .automatic else { return }
+        guard managesBottomInset else { return }
+        // `automatic` leaves the authored inset as it is, until the keyboard needs room.
+        if insetAdjustmentMode == .automatic, keyboardRoom == 0,
+           abs(contentInset.bottom - authoredBottomInset) < 0.5, verticalScrollIndicatorInsets.bottom == 0 { return }
         let bottom = Self.bottomContentInset(mode: insetAdjustmentMode, authored: authoredBottomInset,
-                                             safeAreaBottom: safeAreaInsets.bottom, underBottomBar: isUnderBottomBar)
+                                             safeAreaBottom: safeAreaInsets.bottom, underBottomBar: isUnderBottomBar) + keyboardRoom
         if abs(contentInset.bottom - bottom) > 0.5 { contentInset.bottom = bottom }
         let indicator = max(0, bottom - authoredBottomInset)
         if abs(verticalScrollIndicatorInsets.bottom - indicator) > 0.5 { verticalScrollIndicatorInsets.bottom = indicator }
