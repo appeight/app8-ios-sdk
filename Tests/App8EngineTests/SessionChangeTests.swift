@@ -13,6 +13,8 @@ import XCTest
 /// A host that signs every call with its current token, as a host adds its credentials.
 /// It keeps the old token until the test switches it, as a host does until its sign-in ends.
 private final class TokenHost: App8DataSource, App8LiveSource, @unchecked Sendable {
+    /// Tells this test's calls from late ones of earlier tests (their harnesses can still finish a call).
+    let tag = String(UUID().uuidString.prefix(8))
     nonisolated(unsafe) var token = "old"
     /// While true, prepareRequest does not return: a call held in the host.
     nonisolated(unsafe) var holding = false
@@ -30,7 +32,7 @@ private final class TokenHost: App8DataSource, App8LiveSource, @unchecked Sendab
         prepared += 1
         while holding { try await Task.sleep(nanoseconds: 10_000_000) }
         var signed = request
-        signed.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        signed.setValue("Bearer \(token) \(tag)", forHTTPHeaderField: "Authorization")
         return signed
     }
 
@@ -78,8 +80,13 @@ final class SessionChangeTests: XCTestCase {
     }
     private func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.3)) }
     private var query: [String: Any] { root.variableStore.getValue(name: "notes") as? [String: Any] ?? [:] }
-    private var tokens: [String] { HeldURLProtocol.sent.map { $0.request.value(forHTTPHeaderField: "Authorization") ?? "" } }
-    private var paths: [String] { HeldURLProtocol.sent.map { $0.request.url?.path ?? "" } }
+    /// This test's calls (with or without the host's header, for sign-in).
+    private var mine: [URLRequest] {
+        HeldURLProtocol.sent.map(\.request).filter { ($0.value(forHTTPHeaderField: "Authorization") ?? "").hasSuffix(" \(host.tag)") }
+    }
+    private var tokens: [String] { mine.map { ($0.value(forHTTPHeaderField: "Authorization") ?? "").replacingOccurrences(of: " \(host.tag)", with: "") } }
+    private var paths: [String] { mine.map { $0.url?.path ?? "" } }
+    private var sentCount: Int { mine.count }
     private func run(_ json: String) throws { root.executeAction(try JSONDecoder().decode(DSL.Model.Action.self, from: Data(json.utf8))) }
 
     func testNothingGoesOutWithTheOldTokenAfterEndSession() throws {
@@ -94,11 +101,11 @@ final class SessionChangeTests: XCTestCase {
         try run(#"{ "type": "runOperation", "operation": "save", "onSuccess": { "type": "updateVariable", "variableName": "done", "value": "saved" } }"#)
         try run(#"{ "type": "request", "method": "POST", "url": "https://api.example.com/note" }"#)
         settle()
-        XCTAssertEqual(HeldURLProtocol.sent.count, 1, "nothing is sent between the two steps")
+        XCTAssertEqual(self.sentCount, 1, "nothing is sent between the two steps")
 
         host.token = "new"
         App8.startSession()
-        waitFor("everything goes out") { HeldURLProtocol.sent.count == 4 }
+        waitFor("everything goes out") { self.sentCount == 4 }
         XCTAssertEqual(Array(tokens.dropFirst()), ["Bearer new", "Bearer new", "Bearer new"])
         XCTAssertEqual(Set(paths.dropFirst()), ["/notes", "/save", "/note"])
         waitFor("callbacks run in the new session") { self.harness.service.appVariableStore.getValue(name: "done") as? String == "saved" }
@@ -106,18 +113,18 @@ final class SessionChangeTests: XCTestCase {
     }
 
     func testSignInWithSessionNoneGoesOutBetweenTheSteps() throws {
-        waitFor("first load") { HeldURLProtocol.sent.count == 1 }
+        waitFor("first load") { self.sentCount == 1 }
         App8.endSession()
         try run(#"{ "type": "request", "method": "POST", "url": "https://api.example.com/code", "session": "none" }"#)
         try run(#"{ "type": "runOperation", "operation": "signIn", "onSuccess": { "type": "updateVariable", "variableName": "done", "value": "signed in" } }"#)
-        waitFor("both sent") { HeldURLProtocol.sent.count == 3 }
+        waitFor("both sent") { self.sentCount == 3 }
         XCTAssertEqual(Set(paths.dropFirst()), ["/code", "/sign-in"])
         waitFor("callback") { self.harness.service.appVariableStore.getValue(name: "done") as? String == "signed in" }
         XCTAssertEqual(query["status"] as? String, "loading", "the query still waits")
     }
 
     func testACallTheHostIsSigningWhenTheSessionEndsIsNotSent() throws {
-        waitFor("first load") { HeldURLProtocol.sent.count == 1 }
+        waitFor("first load") { self.sentCount == 1 }
         host.holding = true
         try run(#"{ "type": "runOperation", "operation": "save" }"#)
         try run(#"{ "type": "request", "method": "POST", "url": "https://api.example.com/note", "scope": "app" }"#)
@@ -125,14 +132,14 @@ final class SessionChangeTests: XCTestCase {
         App8.endSession()
         host.holding = false
         settle()
-        XCTAssertEqual(HeldURLProtocol.sent.count, 1, "signed with the old token: never sent")
+        XCTAssertEqual(self.sentCount, 1, "signed with the old token: never sent")
     }
 
     func testClearPersistedDataIsBothSteps() {
-        waitFor("first load") { HeldURLProtocol.sent.count == 1 }
+        waitFor("first load") { self.sentCount == 1 }
         host.token = "new"
         App8.clearPersistedData()
-        waitFor("loads again") { HeldURLProtocol.sent.count == 2 }
+        waitFor("loads again") { self.sentCount == 2 }
         XCTAssertEqual(tokens.last, "Bearer new")
     }
 
