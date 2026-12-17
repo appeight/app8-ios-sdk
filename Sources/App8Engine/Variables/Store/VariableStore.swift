@@ -66,7 +66,9 @@ public final class VariableStore: VariableStoreProtocol {
                     variable.setValueUnchecked(evaluatedValue)
                 }
             } catch {
-                logger?.error("Failed to evaluate initialValue expression '\(rawValue)' for '\(name)': \(error)")
+                // Never the raw "{{…}}" text (variables.md, Expressions that fail): the type's empty value.
+                variable.setValueUnchecked(definition.type == .object ? nil : definition.type.defaultValue())
+                logger?.warning("initialValue \(rawValue) for '\(name)' could not be resolved (\(error)); the variable starts empty")
             }
         }
 

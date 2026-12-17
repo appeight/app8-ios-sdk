@@ -51,6 +51,12 @@ public final class PropertyResolver {
         return try resolveInterpolated(value, context: context, blankUndefined: blankUndefined)
     }
 
+    /// An action's value: a name that is not defined inside a text reads as empty;
+    /// a whole `{{expr}}` that fails still throws (variables.md, Expressions that fail).
+    public func resolveBlankingUndefinedParts(_ value: String, context: VariableContext) throws -> Any {
+        try resolve(value, context: context, blankUndefined: true)
+    }
+
     /// Resolve expressions and always return a string (for text properties)
     public func resolveToString(_ value: String, context: VariableContext) throws -> String {
         let result = try resolve(value, context: context)

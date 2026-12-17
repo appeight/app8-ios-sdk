@@ -456,7 +456,8 @@ public final class VariableActionHandler {
     private func resolveValue(_ value: Any, context: VariableContext) throws -> Any {
         if let stringValue = value as? String,
            stringValue.contains("{{") && stringValue.contains("}}") {
-            return try propertyResolver.resolve(stringValue, context: context)
+            // A name not defined inside a text reads as empty; a whole expression that fails throws (the action writes nothing).
+            return try propertyResolver.resolveBlankingUndefinedParts(stringValue, context: context)
         }
         if let dict = value as? [String: Any] {
             return try dict.mapValues { try resolveValue($0, context: context) }
