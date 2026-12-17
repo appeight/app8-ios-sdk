@@ -203,19 +203,8 @@ final class ModalViewController: UIViewController {
         let screenComponent = try await screenLoader.loadScreen(id: id)
         let screenVC = await appService.renderScreen(screenComponent, screenId: id, params: params.isEmpty ? nil : params)
 
-        // Intra-modal pushes honor an action-level custom transition; otherwise
-        // fall back to UIKit's native push.
-        switch transition?.kind {
-        case .some(.nativeZoom):
-            NativeZoomTransition.push(screenVC, on: navController, transition: transition!, coordinator: navTransitionCoordinator, logger: context.logger)
-        case .some(.custom):
-            navTransitionCoordinator.register(transition, for: screenVC)
-            navController.pushViewController(screenVC, animated: true)
-        case .some(.none):
-            navController.pushViewController(screenVC, animated: false)
-        default:   // .some(.system) or nil → UIKit's native push
-            navController.pushViewController(screenVC, animated: animated)
-        }
+        let resolved = ScreenPush.transition(action: transition, screen: screenVC, context: context)
+        ScreenPush.push(screenVC, on: navController, transition: resolved, coordinator: navTransitionCoordinator, animated: animated, logger: context.logger)
     }
 
     func popScreen(animated: Bool = true) {

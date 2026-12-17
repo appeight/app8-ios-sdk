@@ -471,6 +471,7 @@ extension App8Service: ComponentRenderer, ComponentService {
         )
 
         root.statusBarSetting = entity.content.statusBar
+        root.ownTransition = entity.content.transition?.screenOrNil?.inlineOrNil
         root.routeActionRunner = { [weak viewModel] action, scope in viewModel?.executeAction(action, context: scope) }
         // Trigger viewDidLoad, which sets up rootContainerView.
         _ = root.view

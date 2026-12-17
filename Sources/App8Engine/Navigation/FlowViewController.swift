@@ -108,35 +108,11 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
         let screenComponent = try await screenLoader.loadScreen(id: id)
         let screenVC = await appService.renderScreen(screenComponent, screenId: id, params: params.isEmpty ? nil : params)
 
-        // Precedence: action transition → target screen default → app default.
-        let resolved = transition ?? resolveDefaultTransition(for: screenComponent)
-        pushScreen(screenVC, on: navController, transition: resolved, animated: animated)
+        let resolved = ScreenPush.transition(action: transition, screen: screenVC, context: context)
+        ScreenPush.push(screenVC, on: navController, transition: resolved, coordinator: navTransitionCoordinator, animated: animated, logger: context.logger)
     }
 
-    /// Apply the resolved transition and push. `.custom` registers an animator
-    /// on the coordinator; `.none` pushes instantly; `.system`/nil use UIKit's
-    /// native push.
-    private func pushScreen(
-        _ screenVC: UIViewController,
-        on navController: UINavigationController,
-        transition: DSL.Model.ScreenTransition.Resolved?,
-        animated: Bool
-    ) {
-        switch transition?.kind {
-        case .some(.nativeZoom):
-            NativeZoomTransition.push(screenVC, on: navController, transition: transition!, coordinator: navTransitionCoordinator, logger: context.logger)
-        case .some(.custom), .some(.shared):
-            navTransitionCoordinator.register(transition, for: screenVC)
-            navController.pushViewController(screenVC, animated: true)
-        case .some(.none):
-            navController.pushViewController(screenVC, animated: false)
-        default:   // .some(.system) or nil → UIKit's native push
-            navController.pushViewController(screenVC, animated: animated)
-        }
-    }
-
-    /// Screen-level default → app-level default. Returns nil when neither is set
-    /// (caller falls back to UIKit's native push).
+    /// Screen-level default, then the app's (nil when neither is set).
     private func resolveDefaultTransition(
         for screenComponent: DSL.Model.Component.`Any`
     ) -> DSL.Model.ScreenTransition.Resolved? {
@@ -155,7 +131,8 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
     /// Pushes an already built screen (a context menu's) with `transition`.
     func pushBuiltScreen(_ screenVC: UIViewController, transition: DSL.Model.ScreenTransition.Resolved?) {
         guard let navController else { return }
-        pushScreen(screenVC, on: navController, transition: transition, animated: true)
+        let resolved = ScreenPush.transition(action: transition, screen: screenVC, context: context)
+        ScreenPush.push(screenVC, on: navController, transition: resolved, coordinator: navTransitionCoordinator, animated: true, logger: context.logger)
     }
 
     /// Pushes a screen built ahead (context menu preview tap) at once, with

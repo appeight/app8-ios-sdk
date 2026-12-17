@@ -25,6 +25,8 @@ final class ScreenViewController: BaseViewController {
     /// this screen is on top. Read by `App8NavTransitionCoordinator` in `didShow`.
     /// `false` makes the screen non-dismissable by swipe (DSL `swipeBackEnabled: false`).
     let allowsSwipeBack: Bool
+    /// The screen's own `transition` (navigation.md): used when the action that pushes it names none.
+    var ownTransition: DSL.Model.ScreenTransition.Inline?
     /// DSL `userInterfaceStyle`: this screen's own light/dark, over the app's.
     /// `nil` follows the app (`App8Appearance`, then the app default, then the system).
     let screenUserInterfaceStyle: UIUserInterfaceStyle?

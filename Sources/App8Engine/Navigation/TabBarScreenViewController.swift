@@ -1208,14 +1208,11 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
                 let screenComponent = try await screenLoader.loadScreen(id: screenId)
                 screenVC = await appService.renderScreen(screenComponent, screenId: screenId, params: params.isEmpty ? nil : params)
             }
-            if let transition = request.transition, transition.kind == .nativeZoom {
-                NativeZoomTransition.push(screenVC, on: currentNavController, transition: transition,
-                                          coordinator: transitionCoordinator(for: currentNavController), logger: context.logger)
-            } else if request.transition?.kind == DSL.Model.ScreenTransition.Resolved.Kind.none {
-                currentNavController.pushViewController(screenVC, animated: false)
-            } else {
-                currentNavController.pushViewController(screenVC, animated: true)
-            }
+            // As a flow's push (ScreenPush): up to 0.7.26 a tab ran only the zoom and
+            // `none`, every other transition fell back to UIKit's push.
+            let transition = ScreenPush.transition(action: request.transition, screen: screenVC, context: context)
+            ScreenPush.push(screenVC, on: currentNavController, transition: transition,
+                            coordinator: transitionCoordinator(for: currentNavController), animated: true, logger: context.logger)
 
         case .pop:
             currentNavController.popViewController(animated: true)
