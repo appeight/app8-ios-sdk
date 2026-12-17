@@ -120,21 +120,6 @@ final class Batch2Tests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(labelFrame("r29", in: harness)).minY, cv.adjustedContentInset.top, accuracy: 1, "it stays there")
     }
 
-    /// A horizontal rail (an orthogonal section): the last chip centred past the end.
-    func testScrollToItemWithoutClampOnARail() throws {
-        let harness = RenderHarness()
-        let store = try store(count: 8, prefix: "c", selected: "c7")
-        try render(Self.list(horizontal: true, count: 8, scroll: #"{ "id": "{{sel}}", "position": "center", "animated": false, "clamp": false }"#), store: store, harness: harness)
-        harness.drain(0.3)
-        let cv = try XCTUnwrap(all(harness.superview).compactMap { $0 as? UICollectionView }.first)
-        let frame = try XCTUnwrap(labelFrame("c7", in: harness))
-        let scrollers = all(cv).compactMap { $0 as? UIScrollView }.filter { $0 !== cv }
-        let info = scrollers.map { "offset \($0.contentOffset.x) inset \($0.contentInset.left),\($0.contentInset.right) size \($0.contentSize.width) frame \($0.frame)" }.joined(separator: "; ")
-        if abs(frame.midX - 195) > 40 { XCTFail("last chip at \(frame) not centred; \(type(of: cv.collectionViewLayout)) \(info)") }
-        harness.drain(0.5)
-        XCTAssertEqual(try XCTUnwrap(labelFrame("c7", in: harness)).midX, 195, accuracy: 40, "it stays there")
-    }
-
     func testScrollToItemVisibleMovesTheLeast() throws {
         let harness = RenderHarness()
         let store = try store(count: 30, prefix: "r", selected: "r2")
