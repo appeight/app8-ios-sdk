@@ -14,6 +14,9 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
     weak var materialView: MaterialView?
     let contentView = UIView()
     private let textField = UITextField()
+    /// `inputMaskPlaceholder`: the rest of the mask after the typed text, drawn
+    /// over the field; not part of the text, so the caret and delete skip it.
+    private let maskHint = UILabel()
 
     override var intrinsicContentSource: UIView? { textField }
 
@@ -75,6 +78,41 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
         textField.addTarget(self, action: #selector(textDidChange), for: .editingChanged)
 
         textField.textColor = .black
+
+        maskHint.isUserInteractionEnabled = false
+        maskHint.lineBreakMode = .byClipping
+        maskHint.isHidden = true
+        textField.addSubview(maskHint)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutMaskHint()
+    }
+
+    /// The hint shows the mask's untyped rest: the typed part is drawn clear,
+    /// so the rest starts where the typed text ends, in the field's own font.
+    private func updateMaskHint() {
+        let text = textField.text ?? ""
+        guard let mask = viewModel?.currentProperties.inputMaskPlaceholder, !text.isEmpty, text.count < mask.count,
+              !textField.isSecureTextEntry, textField.textAlignment == .natural || textField.textAlignment == .left else {
+            if !maskHint.isHidden { maskHint.isHidden = true }
+            return
+        }
+        var attributes = textField.defaultTextAttributes
+        attributes[.foregroundColor] = UIColor.clear
+        let hint = NSMutableAttributedString(string: text, attributes: attributes)
+        attributes[.foregroundColor] = placeholderStyle?.color?.ui ?? UIColor.placeholderText
+        hint.append(NSAttributedString(string: String(mask.dropFirst(text.count)), attributes: attributes))
+        maskHint.attributedText = hint
+        maskHint.textAlignment = .natural
+        maskHint.isHidden = false
+        layoutMaskHint()
+    }
+
+    private func layoutMaskHint() {
+        guard !maskHint.isHidden else { return }
+        maskHint.frame = textField.isEditing ? textField.editingRect(forBounds: textField.bounds) : textField.textRect(forBounds: textField.bounds)
     }
 
     // MARK: - Configuration
@@ -99,6 +137,7 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
         bindExternalTextUpdates()
 
         textField.text = viewModel.currentText
+        updateMaskHint()
 
         focusManager = viewModel.service.context.focusManager
         viewModel.service.context.focusManager.register(id: viewModel.componentPath, view: self)
@@ -119,6 +158,7 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
             .receiveOnMain()
             .sink { [weak self] text in
                 self?.textField.text = text
+                self?.updateMaskHint()
             }
             .store(in: &cancellables)
     }
@@ -178,6 +218,7 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
         if enabled || !textField.isFirstResponder {
             textField.isEnabled = enabled
         }
+        updateMaskHint()
     }
 
     /// `isEnabled` is false: no change is taken (also while focused).
@@ -198,6 +239,7 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
             }
         }
 
+        updateMaskHint()
         viewModel.textChanged.send(text)
 
         // Fire onTextChange with a $value overlay so the action sees the new text.
@@ -215,6 +257,7 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
     // MARK: - UITextFieldDelegate
 
     func textFieldDidBeginEditing(_ textField: UITextField) {
+        layoutMaskHint()
         // The screen can be gone already (UIKit ends editing as it leaves the window).
         guard viewModel?.serviceLiveness()() == true else { return }
         viewModel?.fireTrigger(.focus)
@@ -225,6 +268,7 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
     }
 
     func textFieldDidEndEditing(_ textField: UITextField) {
+        layoutMaskHint()
         if focusManager?.currentFocusId == focusableId {
             focusManager?.didFocus(id: nil)
         }
@@ -304,6 +348,7 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
             styleInsets = (resolved.top, resolved.left, resolved.bottom, resolved.right)
         }
         applyTextInsets(viewModel?.currentProperties.textInsets)
+        updateMaskHint()
     }
 
     /// The insets from `style.padding` (12 left and right by default).

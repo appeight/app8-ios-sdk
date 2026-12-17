@@ -124,7 +124,8 @@ class CScrollViewView: App8BaseView<DSL.Model.Component.ScrollView.C>, CViewProt
             scrollView: scrollView, content: scrollContentView, context: viewModel.service.context,
             isActive: { [weak self] in self.map { $0.scrollsVertically && !$0.zoomMode } ?? false },
             room: { [weak self] in self?.scrollView.keyboardRoom ?? 0 },
-            setRoom: { [weak self] in self?.scrollView.keyboardRoom = $0 })
+            setRoom: { [weak self] in self?.scrollView.keyboardRoom = $0 },
+            placement: { [weak self] in self?.viewModel?.component.properties.keyboardScroll ?? KeyboardScroll() })
     }
 
     override func applyStyle(

@@ -13,6 +13,33 @@
 import UIKit
 import Combine
 
+/// `keyboardScroll` on a scroll view or a vertical collection: where a
+/// focused field comes to rest. `visible` (default): the least movement that
+/// shows it (and the space to the next field, or `offset` below it); `top`:
+/// its top `offset` (default 0) under the visible area's top; `center`: its
+/// middle at the visible area's middle, moved down by `offset`; `none`: no
+/// scrolling (the room under the keyboard is still added). Always within the
+/// range the content and the keyboard's room give.
+struct KeyboardScroll: Decodable, Sendable, Equatable {
+    enum Position: String, Decodable, Sendable { case visible, top, center, none }
+    let position: Position
+    let offset: CGFloat?
+
+    init(position: Position = .visible, offset: CGFloat? = nil) {
+        self.position = position
+        self.offset = offset
+    }
+
+    private enum CodingKeys: String, CodingKey { case position, offset }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // An unknown position reads as the default.
+        position = (try? c.decode(String.self, forKey: .position)).flatMap(Position.init(rawValue:)) ?? .visible
+        offset = (try? c.decode(Double.self, forKey: .offset)).map { CGFloat($0) }
+    }
+}
+
 enum KeyboardReveal {
 
     /// How much of a scroll view (its frame in window coordinates) the
@@ -35,17 +62,28 @@ enum KeyboardReveal {
     ///   - contentHeight: `contentSize.height`.
     static func offset(showing field: CGRect, gapBelow: CGFloat, offset: CGFloat, height: CGFloat,
                        topInset: CGFloat, bottomInset: CGFloat, contentHeight: CGFloat,
-                       paddingTop: CGFloat = 0, paddingBottom: CGFloat = 0) -> CGFloat? {
+                       paddingTop: CGFloat = 0, paddingBottom: CGFloat = 0,
+                       placement: KeyboardScroll = KeyboardScroll()) -> CGFloat? {
         // The scroller's own content insets are padding around the content,
         // not covered: a field may sit in front of them.
         let visibleTop = offset + topInset - paddingTop
         let visibleBottom = offset + height - (bottomInset - paddingBottom)
         let visibleHeight = visibleBottom - visibleTop
         guard visibleHeight > 0 else { return nil }
-        let wanted = field.height + max(0, gapBelow) <= visibleHeight ? field.maxY + max(0, gapBelow) : field.maxY
         var target = offset
-        if wanted > visibleBottom {
-            target += wanted - visibleBottom
+        switch placement.position {
+        case .none:
+            return nil
+        case .top:
+            target = field.minY - (topInset - paddingTop) - (placement.offset ?? 0)
+        case .center:
+            target = field.midY - (topInset - paddingTop) - visibleHeight / 2 - (placement.offset ?? 0)
+        case .visible:
+            let below = max(0, placement.offset ?? gapBelow)
+            let wanted = field.height + below <= visibleHeight ? field.maxY + below : field.maxY
+            if wanted > visibleBottom {
+                target += wanted - visibleBottom
+            }
         }
         // The field's top stays in view (a field taller than the room shows its top).
         if field.minY < target + topInset - paddingTop {
@@ -92,6 +130,7 @@ final class KeyboardFollower {
     private let isActive: () -> Bool
     private let room: () -> CGFloat
     private let setRoom: (CGFloat) -> Void
+    private let placement: () -> KeyboardScroll
     private var keyboardEndFrame: CGRect
     private var cancellables: [AnyCancellable] = []
 
@@ -100,7 +139,8 @@ final class KeyboardFollower {
     ///   - isActive: whether the scroller scrolls vertically now.
     ///   - room / setRoom: the scroller's extra bottom room.
     init(scrollView: UIScrollView, content: UIView, context: App8Context,
-         isActive: @escaping () -> Bool, room: @escaping () -> CGFloat, setRoom: @escaping (CGFloat) -> Void) {
+         isActive: @escaping () -> Bool, room: @escaping () -> CGFloat, setRoom: @escaping (CGFloat) -> Void,
+         placement: @escaping () -> KeyboardScroll = { KeyboardScroll() }) {
         self.scrollView = scrollView
         self.content = content
         self.focusManager = context.focusManager
@@ -108,6 +148,7 @@ final class KeyboardFollower {
         self.isActive = isActive
         self.room = room
         self.setRoom = setRoom
+        self.placement = placement
         keyboardEndFrame = context.keyboardService.plainAnimationItem.frame
         Self.followers.setObject(self, forKey: scrollView)
         subscribe()
@@ -181,7 +222,8 @@ final class KeyboardFollower {
                 bottomInset: scrollView.adjustedContentInset.bottom - current + newRoom,
                 contentHeight: scrollView.contentSize.height,
                 paddingTop: max(0, scrollView.contentInset.top),
-                paddingBottom: max(0, scrollView.contentInset.bottom - current))
+                paddingBottom: max(0, scrollView.contentInset.bottom - current),
+                placement: placement())
         }
         guard abs(newRoom - current) > 0.5 || target != nil else { return }
         UIView.animate(withDuration: duration, delay: 0, options: [curve, .beginFromCurrentState, .allowUserInteraction]) {

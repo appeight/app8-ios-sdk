@@ -23,7 +23,7 @@ final class TextChangeOrderTests: XCTestCase {
           "layout": { "width": 390, "height": 844 },
           "children": [
             { "type": "textField", "id": "date", "content": {
-              "properties": { "bindVariable": "birthday", "inputMask": "## / ## / ####", "keyboardType": "numberPad" },
+              "properties": { "bindVariable": "birthday", "inputMask": "## / ## / ####", "inputMaskPlaceholder": "MM / DD / YYYY", "keyboardType": "numberPad" },
               "layout": { "top": 100, "leading": 16, "width": 300, "height": 44 },
               "actions": { "onTextChange": \(onTextChange) } } }
           ] } }
@@ -92,5 +92,45 @@ final class TextChangeOrderTests: XCTestCase {
         h.drain(0.3)
         XCTAssertEqual(field.text, "12")
         XCTAssertEqual(vm.variableStore.getValue(name: "birthday") as? String, "12")
+    }
+
+    /// A paste changes the text, the bound variable, and runs onTextChange once.
+    /// UIKit's paste asks the delegate once for the whole pasted string, then
+    /// fires editingChanged (`paste(_:)` itself needs the system pasteboard
+    /// prompt, which a unit test does not get; the Paste fixture covers it).
+    func testAPasteChangesTheTextTheVariableAndRunsOnTextChangeOnce() throws {
+        let h = RenderHarness()
+        let (field, vm) = try page(h, onTextChange: #"[ { "type": "incrementVariable", "variableName": "digits", "by": 1 } ]"#)
+        let pasted = "03141998"
+        if field.delegate?.textField?(field, shouldChangeCharactersIn: NSRange(location: 0, length: 0), replacementString: pasted) ?? true {
+            field.text = pasted
+        }
+        h.fire(field, .editingChanged)
+        h.drain(0.2)
+        XCTAssertEqual(field.text, "03 / 14 / 1998")
+        XCTAssertEqual(vm.variableStore.getValue(name: "birthday") as? String, "03 / 14 / 1998")
+        XCTAssertEqual((vm.variableStore.getValue(name: "digits") as? NSNumber)?.intValue, 1)
+    }
+
+    /// `inputMaskPlaceholder`: the untyped rest of the mask is drawn after the
+    /// typed text; it is never in the field's text or the variable.
+    func testTheMaskPlaceholderShowsTheRestAndStaysOutOfTheValue() throws {
+        let h = RenderHarness()
+        let (field, vm) = try page(h, onTextChange: "[]")
+        func hint() -> UILabel? { field.subviews.compactMap { $0 as? UILabel }.first { $0.attributedText?.string.contains("YYYY") == true } }
+        XCTAssertTrue(hint()?.isHidden ?? true, "nothing typed: the field's own placeholder")
+        typeDigits(h, field, "031")
+        h.drain(0.3)
+        h.superview.layoutIfNeeded()
+        XCTAssertEqual(field.text, "03 / 1")
+        XCTAssertEqual(vm.variableStore.getValue(name: "birthday") as? String, "03 / 1")
+        let label = try XCTUnwrap(hint())
+        XCTAssertFalse(label.isHidden)
+        XCTAssertEqual(label.attributedText?.string, "03 / 1D / YYYY")
+        XCTAssertEqual(label.attributedText?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor, .clear)
+        XCTAssertGreaterThan(label.frame.width, 0)
+        typeDigits(h, field, "41998")
+        XCTAssertEqual(field.text, "03 / 14 / 1998")
+        XCTAssertTrue(label.isHidden, "the mask is full")
     }
 }
