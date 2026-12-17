@@ -32,6 +32,7 @@ extension DSL.Model {
         case onNavigate
         case onLoad
         case onError
+        case codeDetected       // a camera read a code (camera.md, Reading codes; 0.7.27)
     }
 
     public struct Action: Decodable, Sendable {

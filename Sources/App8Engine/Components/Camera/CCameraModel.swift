@@ -27,11 +27,13 @@ extension DSL.Model.Component {
             let mirrorFront: Bool?
             /// Seconds, a number or expression.
             let maxDuration: String?
+            /// Kinds of code to read (`qr`, `ean13`, …); unknown names dropped.
+            let codes: [String]?
             /// `state`, `isRecording`, `recorded`, `zoom` → variable names.
             let outputVariables: [String: String]?
 
             private enum CodingKeys: String, CodingKey {
-                case position, mode, isActive, zoom, pinchToZoom, mirrorFront, maxDuration, outputVariables
+                case position, mode, isActive, zoom, pinchToZoom, mirrorFront, maxDuration, codes, outputVariables
             }
 
             init(from decoder: Decoder) throws {
@@ -43,6 +45,7 @@ extension DSL.Model.Component {
                 pinchToZoom = (try? c.decodeIfPresent(Bool.self, forKey: .pinchToZoom)) ?? nil
                 mirrorFront = (try? c.decodeIfPresent(Bool.self, forKey: .mirrorFront)) ?? nil
                 maxDuration = (try? c.decodeScalarOrExpressionIfPresent(forKey: .maxDuration)) ?? nil
+                codes = (try? c.decodeIfPresent([DSL.Model.Action.LenientText].self, forKey: .codes))?.compactMap(\.value)
                 outputVariables = (try? c.decodeIfPresent([String: String].self, forKey: .outputVariables)) ?? nil
             }
         }

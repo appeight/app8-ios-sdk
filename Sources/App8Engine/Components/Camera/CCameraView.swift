@@ -45,6 +45,8 @@ final class CCameraView: App8BaseView<DSL.Model.Component.Camera.C>, CViewProtoc
     private var pinchStart: CGFloat = 1
 
     private var photoDelegates: [PhotoDelegate] = []
+    private let metadataDelegate = MetadataDelegate()
+    private var codeTracker = CodeTracker()
     private var recording: Recording?
 
     /// Tests: no camera hardware is looked up when set (the simulator has none anyway).
@@ -66,6 +68,7 @@ final class CCameraView: App8BaseView<DSL.Model.Component.Camera.C>, CViewProtoc
         contentView.cMakeEqualToSuperview()
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
         pinch.cancelsTouchesInView = false
+        metadataDelegate.found = { [weak self] objects in self?.read(objects) }
         addGestureRecognizer(pinch)
         let center = NotificationCenter.default
         lifecycle.items = [
@@ -176,11 +179,12 @@ final class CCameraView: App8BaseView<DSL.Model.Component.Camera.C>, CViewProtoc
                 audio = await Permissions.request("microphone", host: host) == .authorized
             }
             self.configured = (position, mode, audio)
-            self.configureSession(device: device, mode: mode, audio: audio, mirrored: position == .front && (self.viewModel?.mirrorFront ?? true))
+            self.configureSession(device: device, mode: mode, audio: audio, mirrored: position == .front && (self.viewModel?.mirrorFront ?? true), codes: self.viewModel?.codes ?? [])
         }
     }
 
-    private func configureSession(device: AVCaptureDevice, mode: CCameraViewModel.Mode, audio: Bool, mirrored: Bool) {
+    private func configureSession(device: AVCaptureDevice, mode: CCameraViewModel.Mode, audio: Bool, mirrored: Bool, codes: [String]) {
+        let metadataDelegate = metadataDelegate
         let capture = capture
         let session = capture.session, photoOutput = capture.photoOutput, movieOutput = capture.movieOutput
         let old = Inputs(video: input, audio: audioInput)
@@ -209,6 +213,16 @@ final class CCameraView: App8BaseView<DSL.Model.Component.Camera.C>, CViewProtoc
             } else if session.outputs.contains(movieOutput) {
                 session.removeOutput(movieOutput)
             }
+            // Codes (camera.md, Reading codes): a metadata output only when asked for.
+            let metadataOutput = capture.metadataOutput
+            if codes.isEmpty {
+                if session.outputs.contains(metadataOutput) { session.removeOutput(metadataOutput) }
+            } else {
+                if !session.outputs.contains(metadataOutput), session.canAddOutput(metadataOutput) { session.addOutput(metadataOutput) }
+                let wanted = codes.compactMap(MetadataDelegate.objectType(_:))
+                metadataOutput.metadataObjectTypes = wanted.filter(metadataOutput.availableMetadataObjectTypes.contains)
+                metadataOutput.setMetadataObjectsDelegate(metadataDelegate, queue: .main)
+            }
             // Stored as the camera sees it (not mirrored), upright in portrait.
             for connection in [photoOutput.connection(with: .video), movieOutput.connection(with: .video)].compactMap({ $0 }) {
                 if connection.isVideoMirroringSupported { connection.automaticallyAdjustsVideoMirroring = false; connection.isVideoMirrored = false }
@@ -229,6 +243,20 @@ final class CCameraView: App8BaseView<DSL.Model.Component.Camera.C>, CViewProtoc
                 self.setState(running ? .running : .unavailable)
                 self.applyZoom()
             }
+        }
+    }
+
+    // MARK: - Codes
+
+    private func read(_ objects: [AVMetadataObject]) {
+        guard let vm = viewModel, vm.isActive, window != nil, appActive, state == .running else { return }
+        let seen: [CodeTracker.Seen] = objects.compactMap { object in
+            guard let code = object as? AVMetadataMachineReadableCodeObject, let value = code.stringValue,
+                  let type = MetadataDelegate.name(code.type) else { return nil }
+            return .init(type: type, value: value, area: Double(code.bounds.width * code.bounds.height))
+        }
+        for code in codeTracker.see(seen, now: CACurrentMediaTime()) {
+            vm.codeDetected(type: code.type, value: code.value)
         }
     }
 
@@ -330,7 +358,24 @@ private final class Capture: @unchecked Sendable {
     let session = AVCaptureSession()
     let photoOutput = AVCapturePhotoOutput()
     let movieOutput = AVCaptureMovieFileOutput()
+    let metadataOutput = AVCaptureMetadataOutput()
 }
+
+/// Codes from the metadata output, on the main queue.
+private final class MetadataDelegate: NSObject, AVCaptureMetadataOutputObjectsDelegate, @unchecked Sendable {
+    var found: (([AVMetadataObject]) -> Void)?
+    private static let types: [(String, AVMetadataObject.ObjectType)] = [
+        ("qr", .qr), ("ean8", .ean8), ("ean13", .ean13), ("upce", .upce), ("code128", .code128),
+        ("code39", .code39), ("pdf417", .pdf417), ("aztec", .aztec), ("dataMatrix", .dataMatrix),
+    ]
+    static func objectType(_ name: String) -> AVMetadataObject.ObjectType? { types.first { $0.0 == name }?.1 }
+    static func name(_ type: AVMetadataObject.ObjectType) -> String? { types.first { $0.1 == type }?.0 }
+    func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject], from connection: AVCaptureConnection) {
+        let objects = Objects(list: metadataObjects)
+        MainActor.assumeIsolated { found?(objects.list) }
+    }
+}
+private struct Objects: @unchecked Sendable { let list: [AVMetadataObject] }
 private struct Inputs: @unchecked Sendable { let video: AVCaptureDeviceInput?; let audio: AVCaptureDeviceInput? }
 private struct DeviceBox: @unchecked Sendable { let device: AVCaptureDevice; init(_ d: AVCaptureDevice) { device = d } }
 private final class ObserverBag: @unchecked Sendable { var items: [NSObjectProtocol] = [] }

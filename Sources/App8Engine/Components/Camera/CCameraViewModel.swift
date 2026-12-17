@@ -38,6 +38,18 @@ class CCameraViewModel: CBaseViewModel<DSL.Model.Component.Camera.C> {
     var pinchToZoom: Bool { currentProperties.pinchToZoom ?? false }
     var mirrorFront: Bool { currentProperties.mirrorFront ?? true }
 
+    /// `codes` in the closed list (camera.md, Reading codes).
+    var codes: [String] {
+        var seen = Set<String>()
+        return (currentProperties.codes ?? []).filter { CodeTracker.kinds.contains($0) && seen.insert($0).inserted }
+    }
+
+    /// Runs `codeDetected` with `code` (`value`, `type`).
+    func codeDetected(type: String, value: String) {
+        let context = getVariableContext().overlaying("code", value: ["value": value, "type": type])
+        dispatchTrigger(.codeDetected) { [self] in executeAction($0, context: context) }
+    }
+
     /// Writes one of the `outputVariables` (state, isRecording, recorded, zoom) when the app names it.
     func output(_ key: String, _ value: Any) {
         guard let name = currentProperties.outputVariables?[key], !name.isEmpty else { return }

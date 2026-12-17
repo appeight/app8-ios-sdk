@@ -73,3 +73,41 @@ final class CameraTests: XCTestCase {
         root.executeAction(try JSONDecoder().decode(DSL.Model.Action.self, from: Data(#"{ "type": "stopRecording", "component": "scanner" }"#.utf8)))
     }
 }
+
+@MainActor
+final class CodeTrackerTests: XCTestCase {
+
+    func testACodeRunsOnceWhileInSightAgainAfterOneSecondOutOfSightLargestFirst() {
+        var t = CodeTracker()
+        let a = CodeTracker.Seen(type: "qr", value: "A", area: 100)
+        let b = CodeTracker.Seen(type: "ean13", value: "4006381333931", area: 400)
+        XCTAssertEqual(t.see([a, b], now: 0).map(\.value), ["4006381333931", "A"], "both, the larger first")
+        XCTAssertEqual(t.see([a, b], now: 0.1), [], "still in sight")
+        XCTAssertEqual(t.see([a], now: 0.6), [], "a stays; b gone for 0.5 s")
+        XCTAssertEqual(t.see([a, b], now: 1.0), [], "b back after 0.9 s: not again")
+        XCTAssertEqual(t.see([a], now: 1.6), [], "a seen on every look stays quiet")
+        XCTAssertEqual(t.see([a, b], now: 2.1).map(\.value), ["4006381333931"], "b out of sight 1.1 s: again")
+        XCTAssertEqual(t.see([CodeTracker.Seen(type: "aztec", value: "A", area: 1)], now: 2.2).map(\.type), ["aztec"], "the same value as another kind is another code")
+        XCTAssertEqual(t.see([a, a], now: 4).map(\.value), ["A"], "the same code twice in one picture runs once")
+    }
+
+    func testOnlyNamesInTheClosedListAreReadAndCodeDetectedSeesCode() throws {
+        let h = RenderHarness()
+        try h.render(#"""
+        { "id": "root", "type": "view", "content": {
+            "variables": { "got": { "type": "string", "initialValue": "" } },
+            "layout": { "width": 390, "height": 844 },
+            "children": [ { "id": "reader", "type": "camera", "content": {
+              "properties": { "codes": ["qr", "QR", "ean13", "qr", 5] },
+              "actions": { "codeDetected": { "type": "updateVariable", "variableName": "got", "value": "{{code.type}}:{{code.value}}" } },
+              "layout": { "top": 0, "leading": 0, "width": 390, "height": 400 } } } ] } }
+        """#)
+        h.drain()
+        let camera = try XCTUnwrap(h.find(CCameraView.self)?.viewModel)
+        XCTAssertEqual(camera.codes, ["qr", "ean13"])
+        camera.codeDetected(type: "qr", value: "hello")
+        h.drain(0.05)
+        let root = try XCTUnwrap(h.viewModel("root", as: CViewModel.self))
+        XCTAssertEqual(try root.variableStore.getValue(name: "got") as? String, "qr:hello")
+    }
+}
