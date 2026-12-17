@@ -10,6 +10,24 @@
 import XCTest
 @testable import App8Engine
 
+/// A host that handles contacts and photos.
+private final class HostPermissions: App8DataSource, App8PermissionSource, @unchecked Sendable {
+    var statuses: [String: App8PermissionStatus] = ["contacts": .notDetermined, "photos": .denied]
+    var asked: [String] = []
+    func getApp() async throws -> Data { Data() }
+    func getStyles() async throws -> [Data] { [] }
+    func getComponents() async throws -> [Data] { [] }
+    func getComponent(componentId: String) async throws -> Data { Data() }
+    func getAsset(assetId: String?, assetName: String?) async throws -> Data? { nil }
+    func getScreen(screenId: String) async throws -> Data { Data() }
+    func status(of permission: String) async -> App8PermissionStatus { statuses[permission] ?? .unavailable }
+    func request(_ permission: String) async -> App8PermissionStatus {
+        await MainActor.run { asked.append(permission) }
+        if statuses[permission] == .notDetermined { statuses[permission] = .authorized }
+        return statuses[permission] ?? .unavailable
+    }
+}
+
 @MainActor
 final class PermissionsTests: XCTestCase {
 
@@ -35,13 +53,22 @@ final class PermissionsTests: XCTestCase {
 
     private func app(_ name: String) -> Any? { harness.service.appVariableStore.getValue(name: name) }
 
-    func testSystemPermissionsHoldEveryKindWithAKnownStatus() throws {
-        let permissions = try XCTUnwrap((app("system") as? [String: Any])?["permissions"] as? [String: String])
-        XCTAssertEqual(Set(permissions.keys), ["notifications", "contacts", "camera", "photos", "microphone"])
-        for (kind, status) in permissions { XCTAssertTrue(["notDetermined", "denied", "authorized"].contains(status), "\(kind): \(status)") }
-        let label = PropertyResolver()
-        let text = try label.resolve("{{system.permissions.camera == 'authorized' || system.permissions.camera == 'denied' || system.permissions.camera == 'notDetermined'}}", context: VariableContext(store: harness.service.appVariableStore))
-        XCTAssertEqual("\(text)", "true")
+    private func waitFor(_ what: String, _ condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(3)
+        while !condition() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertTrue(condition(), what)
+    }
+
+    private func permissions(_ harness: RenderHarness) -> [String: String] {
+        (harness.service.appVariableStore.getValue(name: "system") as? [String: Any])?["permissions"] as? [String: String] ?? [:]
+    }
+
+    func testSystemPermissionsHoldEveryNameAndWithoutAHostTheRestAreUnavailable() throws {
+        waitFor("read") { permissions(harness)["contacts"] != nil }
+        let all = permissions(harness)
+        XCTAssertEqual(Set(all.keys), ["notifications", "contacts", "camera", "photos", "microphone"])
+        for name in ["contacts", "photos", "microphone"] { XCTAssertEqual(all[name], "unavailable", name) }
+        for (name, status) in all { XCTAssertTrue(["notDetermined", "denied", "authorized", "unavailable"].contains(status), "\(name): \(status)") }
     }
 
     func testAnAppVariableNamedSystemTakesItsPlace() {
@@ -51,17 +78,52 @@ final class PermissionsTests: XCTestCase {
         XCTAssertNil(other.service.systemValues)
     }
 
-    func testAPermissionWithoutAUsageTextIsNeverAskedFor() throws {
-        Permissions.declares = { _ in false }
-        try run(#"{ "type": "requestPermission", "permission": "microphone", "onSuccess": { "type": "updateVariable", "variableName": "outcome", "value": "asked" }, "onError": { "type": "updateVariable", "variableName": "outcome", "value": "{{error.code}}" } }"#)
-        XCTAssertEqual(app("outcome") as? String, "unavailable", "answered at once, without a prompt")
-        XCTAssertFalse(Permissions.isDeclared(.camera))
-        XCTAssertTrue(Permissions.isDeclared(.notifications), "notifications need no text")
+    func testWithoutAHostSourceAPermissionIsUnavailableAndTheMessageNamesTheProtocol() throws {
+        try run(#"{ "type": "requestPermission", "permission": "microphone", "onSuccess": { "type": "updateVariable", "variableName": "outcome", "value": "asked" }, "onError": { "type": "updateVariable", "variableName": "outcome", "value": "{{error.code}} {{error.message}}" } }"#)
+        let outcome = app("outcome") as? String ?? ""
+        XCTAssertTrue(outcome.hasPrefix("unavailable "), outcome)
+        XCTAssertTrue(outcome.contains("App8PermissionSource"), outcome)
     }
 
-    func testAnUnknownPermissionIsUnavailable() throws {
-        try run(#"{ "type": "requestPermission", "permission": "location", "onError": { "type": "updateVariable", "variableName": "outcome", "value": "{{error.code}}" } }"#)
-        XCTAssertEqual(app("outcome") as? String, "unavailable")
+    func testACameraWithoutAUsageTextIsNeverAskedFor() throws {
+        Permissions.declares = { _ in false }
+        try run(#"{ "type": "requestPermission", "permission": "camera", "onError": { "type": "updateVariable", "variableName": "outcome", "value": "{{error.code}}" } }"#)
+        XCTAssertEqual(app("outcome") as? String, "unavailable", "answered at once, without a prompt")
+        XCTAssertEqual(Permissions.cameraStatus(), .unavailable)
+    }
+
+    func testTheHostSourceAnswersStatusAndRequests() throws {
+        let host = HostPermissions()
+        let other = RenderHarness(dataSource: host)
+        other.service.defineAppVariables(["outcome": VariableDefinition(type: .string, initialValue: "")])
+        try other.render(#"{ "id": "r", "type": "view", "content": { "layout": { "width": 390, "height": 844 } } }"#)
+        let vm = try XCTUnwrap(other.viewModel("r", as: CViewModel.self))
+        waitFor("host statuses") { permissions(other)["contacts"] == "notDetermined" && permissions(other)["photos"] == "denied" }
+        XCTAssertEqual(permissions(other)["microphone"], "unavailable", "a name the host does not handle")
+        let ask = { (name: String) in
+            vm.executeAction(try! JSONDecoder().decode(DSL.Model.Action.self, from: Data(#"{ "type": "requestPermission", "permission": "\#(name)", "onSuccess": { "type": "updateVariable", "variableName": "outcome", "value": "ok" }, "onError": { "type": "updateVariable", "variableName": "outcome", "value": "{{error.code}}" } }"#.utf8)))
+        }
+        ask("contacts")
+        waitFor("granted") { other.service.appVariableStore.getValue(name: "outcome") as? String == "ok" }
+        XCTAssertEqual(host.asked, ["contacts"])
+        waitFor("read again") { permissions(other)["contacts"] == "authorized" }
+        ask("photos")
+        waitFor("denied") { other.service.appVariableStore.getValue(name: "outcome") as? String == "denied" }
+        ask("location")
+        waitFor("unavailable") { other.service.appVariableStore.getValue(name: "outcome") as? String == "unavailable" }
+    }
+
+    /// The engine links no contacts, photo library or microphone permission API (App Store
+    /// processing would ask every host for their usage texts): those go through App8PermissionSource.
+    func testTheSourcesUseNoContactsPhotoLibraryOrMicrophonePermissionAPI() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
+        let banned = ["import Contacts", "import Photos\n", "CNContactStore", "PHPhotoLibrary", "PHAsset", "AVAudioApplication", "recordPermission", "requestRecordPermission"]
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+        XCTAssertGreaterThan(files.count, 100)
+        for file in files {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for name in banned { XCTAssertFalse(text.contains(name), "\(file.lastPathComponent) uses \(name)") }
+        }
     }
 
     func testTheNewActionsDecode() throws {

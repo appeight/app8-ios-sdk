@@ -3,76 +3,55 @@
 //  App8Engine
 //
 //  `system.permissions.<name>` (variables.md, "System values") and the
-//  `requestPermission` / `openSettings` actions (actions.md). A permission whose
-//  usage text the host's Info.plist does not declare is never asked for: iOS
-//  would end the app.
+//  `requestPermission` / `openSettings` actions (actions.md). The engine holds
+//  `notifications` and `camera` itself (camera only with a usage text in the
+//  host's Info.plist); every other permission goes through the host's
+//  `App8PermissionSource`. The engine links no contacts, photo library or
+//  microphone permission API, so hosts need no usage texts for them.
 //
 
 import AVFoundation
-import Contacts
-import Photos
 import UIKit
 import UserNotifications
 
+/// A permission's state, as `system.permissions.<name>` shows it.
+public enum App8PermissionStatus: String, Sendable {
+    case notDetermined, denied, authorized, unavailable
+}
+
+/// Adopted by the host's data source for the permissions the engine does not hold itself
+/// (every name but `notifications` and `camera`: contacts, photos, microphone, …). The engine
+/// links no API of those, so a host that never asks for them needs no usage text for them.
+public protocol App8PermissionSource: AnyObject, Sendable {
+    /// The status now; `unavailable` for a name the host does not handle.
+    func status(of permission: String) async -> App8PermissionStatus
+    /// Shows the system prompt when it can and answers the status after it.
+    func request(_ permission: String) async -> App8PermissionStatus
+}
+
 enum Permissions {
 
-    enum Kind: String, CaseIterable {
-        case notifications, contacts, camera, photos, microphone
-
-        /// The Info.plist key of the prompt's text; nil when none is needed.
-        var usageKey: String? {
-            switch self {
-            case .notifications: return nil
-            case .contacts: return "NSContactsUsageDescription"
-            case .camera: return "NSCameraUsageDescription"
-            case .photos: return "NSPhotoLibraryUsageDescription"
-            case .microphone: return "NSMicrophoneUsageDescription"
-            }
-        }
-    }
-
-    enum Status: String { case notDetermined, denied, authorized }
+    /// Names `system.permissions` always has.
+    static let names = ["notifications", "contacts", "camera", "photos", "microphone"]
+    /// The ones the engine holds itself.
+    static let own: Set<String> = ["notifications", "camera"]
 
     /// Tests replace this to stand in for the host's Info.plist.
     nonisolated(unsafe) static var declares: (String) -> Bool = { Bundle.main.object(forInfoDictionaryKey: $0) != nil }
 
-    static func isDeclared(_ kind: Kind) -> Bool { kind.usageKey.map(declares) ?? true }
-
-    /// The status the system holds now (notifications: see `notificationStatus`).
-    static func status(_ kind: Kind) -> Status {
-        switch kind {
-        case .notifications: return .notDetermined
-        case .contacts:
-            switch CNContactStore.authorizationStatus(for: .contacts) {
-            case .notDetermined: return .notDetermined
-            case .denied, .restricted: return .denied
-            default: return .authorized
-            }
-        case .camera:
-            switch AVCaptureDevice.authorizationStatus(for: .video) {
-            case .notDetermined: return .notDetermined
-            case .authorized: return .authorized
-            default: return .denied
-            }
-        case .photos:
-            switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
-            case .notDetermined: return .notDetermined
-            case .authorized, .limited: return .authorized
-            default: return .denied
-            }
-        case .microphone:
-            switch AVAudioApplication.shared.recordPermission {
-            case .undetermined: return .notDetermined
-            case .granted: return .authorized
-            default: return .denied
-            }
+    static func cameraStatus() -> App8PermissionStatus {
+        guard declares("NSCameraUsageDescription") else { return .unavailable }
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .notDetermined: return .notDetermined
+        case .authorized: return .authorized
+        default: return .denied
         }
     }
 
     /// UNUserNotificationCenter needs an app bundle (a test runner has none).
     static var canUseNotifications: Bool { Bundle.main.bundleURL.pathExtension == "app" }
 
-    static func notificationStatus() async -> Status {
+    static func notificationStatus() async -> App8PermissionStatus {
         guard canUseNotifications else { return .notDetermined }
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         switch settings.authorizationStatus {
@@ -82,28 +61,30 @@ enum Permissions {
         }
     }
 
+    /// The status now: the engine's own, else the host's, else `unavailable`.
+    static func status(_ name: String, host: App8PermissionSource?) async -> App8PermissionStatus {
+        switch name {
+        case "notifications": return await notificationStatus()
+        case "camera": return cameraStatus()
+        default: return await host?.status(of: name) ?? .unavailable
+        }
+    }
+
     /// Shows the system prompt (only when not determined) and answers the status after it.
-    static func request(_ kind: Kind) async -> Status {
-        switch kind {
-        case .notifications:
+    static func request(_ name: String, host: App8PermissionSource?) async -> App8PermissionStatus {
+        switch name {
+        case "notifications":
             guard canUseNotifications else { return .denied }
             if await notificationStatus() == .notDetermined {
                 _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
             }
             return await notificationStatus()
-        case .contacts:
-            guard status(kind) == .notDetermined else { return status(kind) }
-            return (try? await CNContactStore().requestAccess(for: .contacts)) == true ? .authorized : .denied
-        case .camera:
-            guard status(kind) == .notDetermined else { return status(kind) }
+        case "camera":
+            let now = cameraStatus()
+            guard now == .notDetermined else { return now }
             return await AVCaptureDevice.requestAccess(for: .video) ? .authorized : .denied
-        case .photos:
-            guard status(kind) == .notDetermined else { return status(kind) }
-            let s = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-            return s == .authorized || s == .limited ? .authorized : .denied
-        case .microphone:
-            guard status(kind) == .notDetermined else { return status(kind) }
-            return await AVAudioApplication.requestRecordPermission() ? .authorized : .denied
+        default:
+            return await host?.request(name) ?? .unavailable
         }
     }
 }
@@ -115,11 +96,14 @@ final class SystemValues {
     static let variable = "system"
 
     private weak var store: VariableStore?
+    private let host: () -> App8PermissionSource?
     nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
-    private var notifications: Permissions.Status = .notDetermined
+    private var statuses: [String: App8PermissionStatus] = [:]
 
-    init(store: VariableStore) {
+    init(store: VariableStore, host: @escaping () -> App8PermissionSource?) {
         self.store = store
+        self.host = host
+        for name in Permissions.names { statuses[name] = name == "camera" ? Permissions.cameraStatus() : (name == "notifications" ? .notDetermined : .unavailable) }
         try? store.defineVariable(name: Self.variable, definition: VariableDefinition(type: .object, initialValue: value()))
         for name in [UIApplication.didBecomeActiveNotification, .app8PermissionsChanged] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -134,20 +118,18 @@ final class SystemValues {
     }
 
     func value() -> [String: Any] {
-        var permissions: [String: Any] = [:]
-        for kind in Permissions.Kind.allCases {
-            permissions[kind.rawValue] = (kind == .notifications ? notifications : Permissions.status(kind)).rawValue
-        }
-        return ["permissions": permissions]
+        ["permissions": statuses.mapValues(\.rawValue)]
     }
 
-    /// Writes the current statuses (only when one changed).
+    /// Reads every status again and writes them (only when one changed).
     func refresh() {
-        write()
+        let host = host()
         Task { @MainActor [weak self] in
-            let n = await Permissions.notificationStatus()
-            self?.notifications = n
-            self?.write()
+            var next: [String: App8PermissionStatus] = [:]
+            for name in Permissions.names { next[name] = await Permissions.status(name, host: host) }
+            guard let self else { return }
+            self.statuses = next
+            self.write()
         }
     }
 

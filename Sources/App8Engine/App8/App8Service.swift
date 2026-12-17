@@ -91,7 +91,7 @@ final class App8Service: A8.DataSourceHolder {
             queries.start(name: name, definition: query, store: appVariableStore)
         }
         if systemValues == nil, !appVariableStore.hasVariable(name: SystemValues.variable) {
-            systemValues = SystemValues(store: appVariableStore)
+            systemValues = SystemValues(store: appVariableStore) { [weak self] in (self?.dataSource as? A8.DataSource)?.ds as? App8PermissionSource }
         }
         // `source` on app variables: load through the host data source now,
         // without holding up the first screen. A persisted value (restored
