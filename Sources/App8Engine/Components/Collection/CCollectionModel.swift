@@ -78,6 +78,9 @@ extension DSL.Model.Component.Collection {
 
         /// Items the user drags into a new order (collections.md, "Reorder"). Since 0.7.27.
         let reorder: Reorder?
+
+        /// Where a focused field comes to rest above the keyboard (collections.md, "The keyboard"). Since 0.7.27.
+        let keyboardScroll: KeyboardScroll?
     }
 
     /// `reorder`: `enabled` (boolean or expression, default true), `handle`

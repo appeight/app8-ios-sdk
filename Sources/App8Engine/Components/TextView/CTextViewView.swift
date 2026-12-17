@@ -139,11 +139,17 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
                 self?.textView.text = text
                 self?.updatePlaceholderVisibility()
                 self?.updateHeightForAutoGrow()
+                // Its height comes from the text (scrollEnabled false): lay out
+                // again so the screen, and a sheet sized by its content, follow.
+                self?.textView.invalidateIntrinsicContentSize()
+                self?.invalidateIntrinsicContentSize()
+                self?.screenNeedsLayout()
             }
             .store(in: &cancellables)
     }
 
     private func applyProperties(_ properties: DSL.Model.Component.TextView.Properties) {
+        viewModel?.followTextProperty(editing: textView.isFirstResponder)
         if let placeholder = properties.placeholder {
             let resolvedPlaceholder = viewModel?.resolvePropertyToString(placeholder) ?? placeholder
             placeholderLabel.text = resolvedPlaceholder
@@ -239,6 +245,16 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
         if editsRefused { return false }
         let currentText = textView.text ?? ""
         return viewModel.isCharacterAllowed(text, in: range, currentText: currentText)
+    }
+
+    /// The screen lays out again: its frames follow the new height, and a
+    /// popup or sheet sized by its content measures again (it measures in the
+    /// screen's layout pass, which a change deep inside does not run by itself).
+    private func screenNeedsLayout() {
+        var responder: UIResponder? = self
+        while let r = responder, !(r is UIViewController) { responder = r.next }
+        (responder as? UIViewController)?.view.setNeedsLayout()
+        setNeedsLayout()
     }
 
     // MARK: - Auto-Grow

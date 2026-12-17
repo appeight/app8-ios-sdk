@@ -2933,7 +2933,8 @@ extension CCollectionView {
                 return props.layout?.type != .horizontal && self.collectionView.isScrollEnabled && !self.isSelfSizing
             },
             room: { [weak self] in self?.collectionView.keyboardRoom ?? 0 },
-            setRoom: { [weak self] in self?.collectionView.keyboardRoom = $0 })
+            setRoom: { [weak self] in self?.collectionView.keyboardRoom = $0 },
+            placement: { [weak self] in self?.viewModel?.component.properties.keyboardScroll ?? KeyboardScroll() })
     }
 }
 

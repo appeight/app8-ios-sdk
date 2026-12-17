@@ -40,6 +40,29 @@ final class KeyboardRevealTests: XCTestCase {
                                              topInset: 10, bottomInset: 300, contentHeight: 1200), 30)
     }
 
+    /// keyboardScroll: where the field comes to rest (0.7.27).
+    func testKeyboardScrollPlacement() {
+        let field = CGRect(x: 0, y: 600, width: 300, height: 48)
+        func at(_ p: KeyboardScroll, offset: CGFloat = 0, top: CGFloat = 100) -> CGFloat? {
+            KeyboardReveal.offset(showing: field, gapBelow: 24, offset: offset, height: 800,
+                                  topInset: top, bottomInset: 300, contentHeight: 1600, placement: p)
+        }
+        // Visible area: 100 to 500 of the scroller (400 high).
+        XCTAssertEqual(at(KeyboardScroll()), 648 + 24 - 500)
+        XCTAssertEqual(at(KeyboardScroll(position: .visible, offset: 8)), 648 + 8 - 500)
+        XCTAssertEqual(at(KeyboardScroll(position: .top, offset: 20)), 600 - 100 - 20)
+        XCTAssertEqual(at(KeyboardScroll(position: .top)), 500)
+        XCTAssertEqual(at(KeyboardScroll(position: .center)), 624 - 100 - 200)
+        XCTAssertNil(at(KeyboardScroll(position: .none)))
+        // Held within the range: a field near the top cannot go above the content's start.
+        XCTAssertEqual(KeyboardReveal.offset(showing: CGRect(x: 0, y: 40, width: 300, height: 48), gapBelow: 0, offset: 0, height: 800,
+                                             topInset: 100, bottomInset: 300, contentHeight: 1600,
+                                             placement: KeyboardScroll(position: .center)), -100)
+        // Decoding: an unknown position reads as visible.
+        let decoded = try? JSONDecoder().decode(KeyboardScroll.self, from: Data(#"{ "position": "middle", "offset": 12 }"#.utf8))
+        XCTAssertEqual(decoded, KeyboardScroll(position: .visible, offset: 12))
+    }
+
     func testGapToNext() {
         let field = CGRect(x: 0, y: 100, width: 300, height: 48)
         XCTAssertEqual(KeyboardReveal.gapToNext(below: field, among: [CGRect(x: 0, y: 20, width: 300, height: 48),

@@ -83,6 +83,19 @@ class CTextViewViewModel: CBaseViewModel<DSL.Model.Component.TextView.C> {
             .store(in: &cancellables)
     }
 
+    /// `text` without `bindVariable` follows its expression (text-view.md):
+    /// a text that arrives after the first layout (loaded data) is shown.
+    /// Not while the view is edited: the person's text stays.
+    func followTextProperty(editing: Bool) {
+        guard currentProperties.bindVariable == nil, let raw = currentProperties.text, !editing else { return }
+        let text = resolvePropertyToString(raw)
+        guard text != currentText else { return }
+        isUpdatingFromVariable = true
+        currentText = text
+        externalTextUpdate.send(text)
+        isUpdatingFromVariable = false
+    }
+
     func isCharacterAllowed(_ string: String, in range: NSRange, currentText: String) -> Bool {
         if let maxLength = currentProperties.maxLength {
             let newLength = currentText.count + string.count - range.length
