@@ -64,7 +64,9 @@ final class App8Service: A8.DataSourceHolder {
                     guard abs(height - self.keyboardHeight) > 0.5 || visible != self.keyboardVisible else { return }
                     self.keyboardHeight = height
                     self.keyboardVisible = visible
-                    var value = ExpressionEvaluator.systemValues(keyboardHeight: height)
+                    // Over the current value: `permissions` (SystemValues) stays.
+                    var value = (self.appVariableStore.getValue(name: Self.systemVariable) as? [String: Any]) ?? [:]
+                    value.merge(ExpressionEvaluator.systemValues(keyboardHeight: height)) { $1 }
                     value["keyboard"] = ["isVisible": visible, "height": height]
                     UIView.animate(withDuration: item.duration ?? 0.25, delay: 0, options: [item.curve ?? .curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
                         try? self.appVariableStore.setValue(name: Self.systemVariable, value: value)
@@ -143,6 +145,9 @@ final class App8Service: A8.DataSourceHolder {
             guard let query = definition.query, appVariableStore.hasVariable(name: name), queries.find(name, from: appVariableStore) == nil else { continue }
             queries.start(name: name, definition: query, store: appVariableStore)
         }
+        if systemValues == nil, !appOwnsSystemVariable {
+            systemValues = SystemValues(store: appVariableStore) { [weak self] in (self?.dataSource as? A8.DataSource)?.ds as? App8PermissionSource }
+        }
         // `source` on app variables: load through the host data source now,
         // without holding up the first screen. A persisted value (restored
         // above) shows until the source arrives.
@@ -160,6 +165,9 @@ final class App8Service: A8.DataSourceHolder {
             }
         }
     }
+
+    /// `system` (variables.md, "System values"); nil while the app defines its own `system` variable.
+    @MainActor private(set) var systemValues: SystemValues?
 
     /// `screenId` handed to `getDatasource` for app-scope variables.
     static let appDatasourceScreenId = ""

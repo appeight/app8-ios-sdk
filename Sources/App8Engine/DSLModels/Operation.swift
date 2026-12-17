@@ -5,7 +5,12 @@ extension DSL.Model {
     /// One API call, described once for the app (`app.operations`, operations.md).
     struct Operation: Decodable, Sendable {
         let method: String?
-        let url: String
+        /// Missing for a live source (`live: true`).
+        let url: String?
+        /// A live source (operations.md, "Live sources"): the host pushes values for `source` with `params`. Since 0.7.27.
+        let live: Bool?
+        let source: String?
+        let params: [String: AnyCodableValue]?
         let headers: [String: String]?
         let body: AnyCodableValue?
         /// Expression over `response`; the whole body without it.

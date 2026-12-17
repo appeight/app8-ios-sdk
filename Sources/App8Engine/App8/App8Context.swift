@@ -64,6 +64,9 @@ final class App8Context {
     /// Opens links through the app's `routes` (routes.md); nil before the app loads.
     var router: RouteRouter?
 
+    /// The open web flow (actions.md, "Web flow with a return"); it takes its return link first.
+    var webFlow: WebFlow?
+
     /// Set while a flow step with `history: "replace"` posts its navigation
     /// (flows.md): the pushed step takes the place of one of these screens.
     var flowReplacing: Set<String>?

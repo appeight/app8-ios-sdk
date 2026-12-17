@@ -1075,6 +1075,12 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         case .request:
             runRequest(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
 
+        case .cancelRequest:
+            let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
+            if let raw = action.id, !raw.isEmpty {
+                RequestRegistry.of(service.context).cancel(id: "\(resolveActionValue(raw, context: ctx))")
+            }
+
         case .runOperation:
             runOperation(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
 
@@ -1318,6 +1324,9 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                 UISelectionFeedbackGenerator().selectionChanged()
             }
 
+        case .openURL where action.returnURL != nil:
+            runWebFlow(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
         case .openURL:
             if let urlString = action.url {
                 let resolved = context.map { "\(resolveProperty(urlString, context: $0))" } ?? resolvePropertyToString(urlString)
@@ -1396,6 +1405,12 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                 }
             }
 
+        case .requestPermission:
+            runRequestPermission(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
+        case .openSettings:
+            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+
         case .capturePhoto:
             runCapturePhoto(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
 
@@ -1416,8 +1431,12 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
             let seconds = SystemActions.seconds(action.seconds.map { resolveActionValue($0.value, context: ctx) })
             let then = action.then?.actions ?? []
-            WaitTimers.start(id: action.id, screen: screenScopeStore, seconds: seconds) { [weak self] in
-                guard let self else { return }
+            // scope "app": not tied to the screen (the call holds this view model), ends with the session.
+            let appScope = action.scope == .app
+            let kept: AnyObject? = appScope ? self : nil
+            let generation = App8Session.generation
+            WaitTimers.start(id: action.id, screen: appScope ? service.appVariableStore : screenScopeStore, seconds: seconds) { [weak self] in
+                guard let self, kept != nil || !appScope, App8Session.generation == generation else { return }
                 for next in then { self.executeAction(next, context: ctx, store: store) }
             }
 
@@ -1462,55 +1481,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         }
     }
 
-    /// `request`: an HTTP call through the host's `prepareRequest` hook. The
-    /// rest of the action list does not wait for it. On completion
-    /// `resultVariable` is written, then `onSuccess` (2xx) or `onError`
-    /// (anything else; status 0 = network failure, timeout or host rejection)
-    /// run with `response` (`{ status, body, headers }`) in scope. When this
-    /// component is gone by then, the callbacks are dropped; an app-scope
-    /// `resultVariable` is still written.
-    private func runRequest(_ action: DSL.Model.Action, context: VariableContext, store: VariableStoreProtocol?) {
-        guard let rawURL = action.url else {
-            service.context.logger.warning("request without 'url' — ignored. componentPath='\(componentPath)'")
-            return
-        }
-        let urlString = "\(resolveActionValue(rawURL, context: context))"
-        let headers = (action.headers ?? [:]).mapValues { "\(resolveActionValue($0, context: context))" }
-        let body = action.body.map { resolveActionValue($0.value, context: context) }
-        let request = ActionHTTPRequest.make(method: action.method, url: urlString, headers: headers, body: body)
-        if request == nil {
-            service.context.logger.warning("request: '\(urlString)' is not an absolute http(s) URL. componentPath='\(componentPath)'")
-        }
-        let resultVariable = action.resultVariable.flatMap { $0.isEmpty ? nil : $0 }
-        let onSuccess = action.onSuccess?.actions ?? []
-        let onError = action.onError?.actions ?? []
-        let dataSource = service.dataSource
-        let session = service.context.urlSession
-        let appStore = service.appVariableStore
-        let logger = service.context.logger
-        Task { @MainActor [weak self] in
-            let response = await ActionHTTPRequest.perform(request, session: session) { try await dataSource.prepareRequest($0) }
-            let value = response.dictionary
-            guard let self else {
-                // The component is gone: drop the callbacks, keep app state.
-                if let resultVariable, appStore.hasVariable(name: resultVariable) {
-                    try? appStore.setValue(name: resultVariable, value: value)
-                }
-                return
-            }
-            if let resultVariable {
-                do {
-                    try (store ?? self.variableStore).setValue(name: resultVariable, value: value)
-                } catch {
-                    logger.error("request: could not write resultVariable '\(resultVariable)': \(error)")
-                }
-            }
-            let scoped = context.overlaying("response", value: value)
-            for child in response.isSuccess ? onSuccess : onError {
-                self.executeAction(child, context: scoped, store: store)
-            }
-        }
-    }
+    // `request` and `cancelRequest`: CBaseViewModel+Requests.swift.
 }
 
 // MARK: - Operations
@@ -1525,8 +1496,11 @@ extension CBaseViewModel {
         let params = (action.params ?? [:]).mapValues { resolveActionValue($0.value, context: context) }
         let resultVariable = action.resultVariable.flatMap { $0.isEmpty ? nil : $0 }
         let appStore = service.appVariableStore, runner = service.operations, logger = service.context.logger
+        let session = App8Session.generation
         Task { @MainActor [weak self] in
             let answer = await runner.run(name, params: params)
+            // An answer for the account before the session ended writes and runs nothing.
+            guard App8Session.generation == session else { return }
             let ok = answer.response.isSuccess
             if ok, let resultVariable {
                 // As for `request`: a gone screen still writes app state.

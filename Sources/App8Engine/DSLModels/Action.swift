@@ -110,6 +110,9 @@ extension DSL.Model {
         var body: AnyCodableValue?
         /// request: variable that receives `{ status, body, headers }`.
         var resultVariable: String?
+        /// request: variable that follows the call from 0 to 1 (body sent, then answered). Since 0.7.27.
+        /// `scope: app` keeps the call and its callbacks going when the screen is gone; `id` names it for `cancelRequest`.
+        var progressVariable: String?
         /// request / reloadDatasource: run on success (request: 2xx, with
         /// `response` in scope). One action or an array.
         var onSuccess: ActionList?
@@ -169,6 +172,9 @@ extension DSL.Model {
         /// non-string scalars pass through unchanged.
         var payload: [String: AnyCodableValue]?
 
+        /// requestPermission: notifications | contacts | camera | photos | microphone (0.7.27).
+        var permission: String?
+
         // requestNotificationPermission: what runs after the answer
         var onGranted: ActionList?
         var onDenied: ActionList?
@@ -185,7 +191,12 @@ extension DSL.Model {
         /// capturePhoto: chooser texts `camera`, `library`, `cancel` (expressions).
         var labels: [String: String]?
         /// capturePhoto: runs when the user closes the camera, library or chooser.
+        /// openURL web flow: runs when the user closes the flow.
         var onCancel: ActionList?
+        /// openURL: makes a web flow; the link start that closes it (expression). Since 0.7.27.
+        var returnURL: String?
+        /// openURL web flow: runs on the return, with `returned` in scope.
+        var onReturn: ActionList?
         /// deletePhoto: the `photo://` reference (expression).
         var ref: String?
 
@@ -297,9 +308,12 @@ extension DSL.Model {
             case loadMore                 // Load a query variable's next page
             case patchArrayItem           // Write the `set` fields of the items matched by `matchBy`
             case reloadDatasource         // Refetch `source` and update every variable bound to it
+            case cancelRequest            // Stop the running `request` with `id` (0.7.27)
 
             // Notification permission: system prompt once, then onGranted / onDenied
             case requestNotificationPermission
+            case requestPermission        // One permission's system prompt; onSuccess / onError (0.7.27)
+            case openSettings             // The app's page in Settings (0.7.27)
 
             // Photos (photos.md): camera / library into a stored `photo://` reference
             case capturePhoto
