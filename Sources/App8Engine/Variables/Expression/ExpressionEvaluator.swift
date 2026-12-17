@@ -737,17 +737,16 @@ public final class ExpressionEvaluator {
             let dateVal = try evaluate(arguments[0], context: context)
             guard let date = parseDate(dateVal) else { return nil }
             let style = arguments.count == 2 ? toString(try evaluate(arguments[1], context: context)) : "medium"
-            let fmt = DateFormatter()
-            fmt.locale = self.locale
+            let format: String
             switch style {
-            case "short":        fmt.dateFormat = "MMM d"
-            case "medium":       fmt.dateFormat = "MMM d, yyyy"
-            case "long":         fmt.dateFormat = "MMMM d, yyyy"
-            case "weekday":      fmt.dateFormat = "EEEE, MMM d"
-            case "weekdayShort": fmt.dateFormat = "EEE"
-            default:             fmt.dateFormat = style
+            case "short":        format = "MMM d"
+            case "medium":       format = "MMM d, yyyy"
+            case "long":         format = "MMMM d, yyyy"
+            case "weekday":      format = "EEEE, MMM d"
+            case "weekdayShort": format = "EEE"
+            default:             format = style
             }
-            return fmt.string(from: date)
+            return ExpressionFormatters.date(format: format, locale: self.locale).string(from: date)
 
         case "formatTime":
             guard (1...2).contains(arguments.count) else {
@@ -756,10 +755,7 @@ public final class ExpressionEvaluator {
             let dateVal = try evaluate(arguments[0], context: context)
             guard let date = parseDate(dateVal) else { return nil }
             let timeFormat = arguments.count == 2 ? toString(try evaluate(arguments[1], context: context)) : "12h"
-            let fmt = DateFormatter()
-            fmt.locale = self.locale
-            fmt.dateFormat = timeFormat == "24h" ? "HH:mm" : "h:mm a"
-            return fmt.string(from: date)
+            return ExpressionFormatters.date(format: timeFormat == "24h" ? "HH:mm" : "h:mm a", locale: self.locale).string(from: date)
 
         case "formatDuration":
             guard arguments.count == 1 else {
@@ -788,6 +784,7 @@ public final class ExpressionEvaluator {
             return "\(h)h \(m)min"
 
         case "ageInYears":
+            ClockReads.day = true
             guard arguments.count == 1 else {
                 throw ExpressionError.parseError("ageInYears() expects 1 argument")
             }
@@ -807,6 +804,7 @@ public final class ExpressionEvaluator {
             return Swift.abs(days)
 
         case "timeAgo":
+            ClockReads.time = true
             guard arguments.count == 1 else {
                 throw ExpressionError.parseError("timeAgo() expects 1 argument")
             }
@@ -823,9 +821,11 @@ public final class ExpressionEvaluator {
             return "\(days) days ago"
 
         case "now":
+            ClockReads.time = true
             return Self.isoString(Date())
 
         case "today":
+            ClockReads.day = true
             return Self.dateOnlyString(Date())
 
         case "addDays", "addHours":
@@ -892,6 +892,7 @@ public final class ExpressionEvaluator {
             return Self.isoString(calendar.startOfDay(for: first))
 
         case "daysUntil":
+            ClockReads.day = true
             guard arguments.count == 1 else {
                 throw ExpressionError.parseError("daysUntil() expects 1 argument")
             }
@@ -909,13 +910,8 @@ public final class ExpressionEvaluator {
             }
             let value = try evaluate(arguments[0], context: context)
             guard let num = toNumber(value) else { return "" }
-            let currFmt = NumberFormatter()
-            currFmt.numberStyle = .currency
-            currFmt.locale = self.locale
-            if arguments.count == 2 {
-                let code = toString(try evaluate(arguments[1], context: context))
-                currFmt.currencyCode = code
-            }
+            let code = arguments.count == 2 ? toString(try evaluate(arguments[1], context: context)) : nil
+            let currFmt = ExpressionFormatters.number(.currency, locale: self.locale, currencyCode: code)
             return currFmt.string(from: NSNumber(value: num)) ?? ""
 
         case "formatNumber":
@@ -928,9 +924,7 @@ public final class ExpressionEvaluator {
             if numStyle == "percent" {
                 return "\(Int((num * 100).rounded()))%"
             }
-            let numFmt = NumberFormatter()
-            numFmt.numberStyle = .decimal
-            numFmt.locale = self.locale
+            let numFmt = ExpressionFormatters.number(.decimal, locale: self.locale)
             return numFmt.string(from: NSNumber(value: num)) ?? toString(value)
 
         // MARK: Formatting — String
@@ -1148,20 +1142,13 @@ public final class ExpressionEvaluator {
 
     /// `YYYY-MM-DDTHH:mm:ssZ` in UTC, whole seconds.
     static func isoString(_ date: Date) -> String {
-        let fmt = ISO8601DateFormatter()
-        fmt.formatOptions = [.withInternetDateTime]
-        fmt.timeZone = TimeZone(identifier: "UTC")
+        let fmt = ExpressionFormatters.iso([.withInternetDateTime], utc: true)
         return fmt.string(from: Date(timeIntervalSince1970: floor(date.timeIntervalSince1970)))
     }
 
     /// `YYYY-MM-DD` in the device's time zone.
     static func dateOnlyString(_ date: Date) -> String {
-        let fmt = DateFormatter()
-        fmt.calendar = Calendar(identifier: .gregorian)
-        fmt.locale = Locale(identifier: "en_US_POSIX")
-        fmt.timeZone = Calendar.current.timeZone
-        fmt.dateFormat = "yyyy-MM-dd"
-        return fmt.string(from: date)
+        return ExpressionFormatters.date(format: "yyyy-MM-dd", locale: nil, timeZone: Calendar.current.timeZone, posix: true).string(from: date)
     }
 
     /// Gregorian, in the device time zone, with the first weekday of
@@ -1180,7 +1167,10 @@ public final class ExpressionEvaluator {
     }
 
     static func isDateOnly(_ s: String) -> Bool {
-        s.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil
+        // `yyyy-MM-dd`, checked by hand: a regular expression per date cost more than the date.
+        let u = Array(s.utf8)
+        guard u.count == 10, u[4] == 45, u[7] == 45 else { return false }
+        return [0, 1, 2, 3, 5, 6, 8, 9].allSatisfy { (48...57).contains(u[$0]) }
     }
 
     /// `==` for strings, numbers and booleans (used by `remove`).
@@ -1199,16 +1189,14 @@ public final class ExpressionEvaluator {
         }
         guard let str = value as? String else { return nil }
         // Full datetime with timezone — ISO8601 handles this correctly
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = iso.date(from: str) { return d }
-        iso.formatOptions = [.withInternetDateTime]
-        if let d = iso.date(from: str) { return d }
         // Date-only (yyyy-MM-dd): parse in local timezone so that
         // Calendar.startOfDay gives the correct local date, not a UTC-shifted one
-        let dateFmt = DateFormatter()
-        dateFmt.dateFormat = "yyyy-MM-dd"
-        dateFmt.timeZone = Calendar.current.timeZone
+        if str.utf8.count == 10, Self.isDateOnly(str) {
+            return ExpressionFormatters.date(format: "yyyy-MM-dd", locale: nil, timeZone: Calendar.current.timeZone).date(from: str)
+        }
+        if let d = ExpressionFormatters.iso([.withInternetDateTime, .withFractionalSeconds]).date(from: str) { return d }
+        if let d = ExpressionFormatters.iso([.withInternetDateTime]).date(from: str) { return d }
+        let dateFmt = ExpressionFormatters.date(format: "yyyy-MM-dd", locale: nil, timeZone: Calendar.current.timeZone)
         if let d = dateFmt.date(from: str) { return d }
         return nil
     }

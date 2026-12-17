@@ -81,7 +81,9 @@ public final class Variable {
         guard isComputed else { return }
         let oldValue = self.value
         self.dependencies = dependencies
-        guard !Self.valuesEqual(oldValue, newValue) else { return }
+        // A computed value that comes out the same (lists and objects by content) is
+        // not sent on, so what shows it does not rebuild. Writes keep the scalar check.
+        guard !ValueEquality.equal(oldValue, newValue) else { return }
         self.value = newValue
         valueSubject.send((oldValue: oldValue, newValue: newValue))
     }
