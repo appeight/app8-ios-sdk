@@ -113,4 +113,61 @@ final class ModalStackTests: XCTestCase {
         XCTAssertEqual(second.stackDepth, 2)
         XCTAssertEqual(first.stackDepth, 1, "the covered modal does not push")
     }
+
+    /// navigation.md, "Result from a modal": `dismiss` with `result` and `count`;
+    /// the opener of the lowest closed modal hears it, once; a route tells no one.
+    func testDismissHandsItsResultToTheOpener() async throws {
+        let context = App8Context()
+        let service = App8Service(publicDataSource: ModalStackDataSource(), context: context)
+        let app = try JSONDecoder().decode(DSL.Model.App.self, from: Data("""
+        { "id": "modal-result", "navigation": { "startFlow": "main", "flows": [ { "id": "main", "startScreen": "home" } ] } }
+        """.utf8))
+        let coordinator = FlowCoordinator(app: app, screenLoader: ModalStackLoader(), appService: service, context: context)
+        defer { coordinator.stop() }
+        let rootVC = try await coordinator.start()
+        let flowVC = try XCTUnwrap(coordinator.currentFlowViewController)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = rootVC
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        var heard: [String] = []
+        func present(_ id: String, _ style: ModalPresentationStyle) {
+            var request = NavigationRequest(type: .presentModal(screenId: id, params: [:], style: style, detents: nil, grabber: nil))
+            request.onResult = { value in heard.append("\(id):\(value.map { "\($0)" } ?? "nil")") }
+            NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
+        }
+        func dismiss(result: Any?, count: Int = 1) {
+            var request = NavigationRequest(type: .dismiss)
+            request.result = result
+            request.dismissCount = count
+            NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
+        }
+
+        present("editor", .fullScreen)
+        await waitFor { flowVC.modals.count == 1 }
+        dismiss(result: "saved")
+        await waitFor { flowVC.modals.isEmpty }
+        await waitFor { !heard.isEmpty }
+        XCTAssertEqual(heard, ["editor:saved"])
+
+        // Two levels at once: the lower opener hears the result, the upper one nothing.
+        heard = []
+        present("editor", .fullScreen)
+        await waitFor { flowVC.modals.count == 1 }
+        present("picker", .sheet)
+        await waitFor { flowVC.modals.count == 2 }
+        dismiss(result: 3, count: 2)
+        await waitFor { flowVC.modals.isEmpty }
+        await waitFor { !heard.isEmpty }
+        XCTAssertEqual(heard, ["editor:3"])
+
+        // A route closes them: nobody hears.
+        heard = []
+        present("editor", .fullScreen)
+        await waitFor { flowVC.modals.count == 1 }
+        await flowVC.dismissAllModalsAndWait(animated: false)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(heard, [])
+    }
 }

@@ -117,15 +117,40 @@ final class Query {
         try? store.setValue(name: name, value: current.merging(fields) { $1 })
     }
 
+    /// A param change waiting out `debounce` (operations.md, "Queries").
+    private var debounced: DispatchWorkItem?
+
     private func paramsMayHaveChanged() {
         guard !waitingForSession else { return }
         let now = resolveParams()
+        guard let wait = definition.debounceSeconds else {
+            guard !(now as NSDictionary).isEqual(to: params) else { return }
+            params = now
+            load(keepingData: false, reason: "params")
+            return
+        }
+        // The last change counts: each one starts the wait again; back to the
+        // loaded params, nothing is waited for. Nothing changes until the call.
+        debounced?.cancel()
+        debounced = nil
         guard !(now as NSDictionary).isEqual(to: params) else { return }
-        params = now
-        load(keepingData: false, reason: "params")
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.debounced = nil
+                let latest = self.resolveParams()
+                guard !(latest as NSDictionary).isEqual(to: self.params) else { return }
+                self.params = latest
+                self.load(keepingData: false, reason: "params")
+            }
+        }
+        debounced = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
     }
 
     private func sessionEnded() {
+        debounced?.cancel()
+        debounced = nil
         generation += 1
         loadingMore = false
         next = nil; pageIndex = 0
@@ -148,6 +173,8 @@ final class Query {
 
     func reload() {
         guard !refusedFromCallbacks("reloadQuery") else { return }
+        debounced?.cancel()
+        debounced = nil
         params = resolveParams()
         load(keepingData: true, reason: "refresh")
     }

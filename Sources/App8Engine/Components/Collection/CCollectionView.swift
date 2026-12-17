@@ -105,7 +105,10 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     private var restoreTokenCounter = 0
     /// Reorder (collections.md, "Reorder"): the drag in progress.
     fileprivate var reorderDrag: ReorderDrag?
+    /// collections.md, "The keyboard".
+    fileprivate var keyboardFollower: KeyboardFollower?
     fileprivate var reorderGestures: [UILongPressGestureRecognizer] = []
+    fileprivate var movedAcrossSections = false
 
     // MARK: - Setup
 
@@ -148,6 +151,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
 
         bindSections()
         installReorderGestures()
+        followKeyboard(viewModel)
         bindCurrentPageVariable()
         bindScrollToItem()
         bindLayoutExpressions()
@@ -357,7 +361,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         // Left/right/bottom are applied to section.contentInsets in layout creation
         // TODO: proper support of contentInsets
         if let insets = resolvedLayout?.contentInsets {
-            collectionView.contentInset = UIEdgeInsets(top: insets.top ?? 0, left: 0, bottom: insets.bottom ?? 0, right: 0)
+            collectionView.contentInset = UIEdgeInsets(top: insets.top ?? 0, left: 0, bottom: (insets.bottom ?? 0) + collectionView.keyboardRoom, right: 0)
         }
     }
 
@@ -1271,6 +1275,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        keyboardFollower?.scrollerMoves(toWindow: window)
         guard window != nil, remeasureOnWindow else { return }
         remeasureOnWindow = false
         // Only the cells on screen measured before their text bound.
@@ -2904,6 +2909,17 @@ extension CCollectionView: NestedScrollStateRestorable {
 final class App8CollectionView: UICollectionView {
     var refusesVerticalPans = false
 
+    /// The part of the list the keyboard covers while a field in it has the
+    /// focus (collections.md, "The keyboard"): added to the bottom inset.
+    var keyboardRoom: CGFloat = 0 {
+        didSet {
+            let delta = keyboardRoom - oldValue
+            guard abs(delta) > 0.01 else { return }
+            contentInset.bottom += delta
+            verticalScrollIndicatorInsets.bottom += delta
+        }
+    }
+
     // MARK: Touches that stop a moving parent
 
     /// The current touch began while an enclosing scroll view was still
@@ -3031,6 +3047,25 @@ final class App8CollectionView: UICollectionView {
 }
 
 
+// MARK: - The keyboard (collections.md, "The keyboard")
+
+extension CCollectionView {
+    /// A vertical list that scrolls itself takes a focused field in its cells
+    /// or headers above the keyboard, as a scroll view does. One sized to its
+    /// content in a scroll view leaves it to that scroll view.
+    fileprivate func followKeyboard(_ viewModel: CCollectionViewModel) {
+        guard keyboardFollower == nil else { return }
+        keyboardFollower = KeyboardFollower(
+            scrollView: collectionView, content: collectionView, context: viewModel.service.context,
+            isActive: { [weak self] in
+                guard let self, let props = self.viewModel?.component.properties else { return false }
+                return props.layout?.type != .horizontal && self.collectionView.isScrollEnabled && !self.isSelfSizing
+            },
+            room: { [weak self] in self?.collectionView.keyboardRoom ?? 0 },
+            setRoom: { [weak self] in self?.collectionView.keyboardRoom = $0 })
+    }
+}
+
 // MARK: - Reorder (collections.md, "Reorder")
 
 /// A drag of one item: where it started, where it stands, the lifted cell.
@@ -3122,6 +3157,16 @@ extension CCollectionView: UIGestureRecognizerDelegate {
         if commit { collectionView.endInteractiveMovement() } else { collectionView.cancelInteractiveMovement() }
         lift(drag.cell, false)
         reorderDrag = nil
+        // A move across sections: once UIKit has put the cells down, each gets
+        // the view model of the item now at its place (they are cached by place).
+        if movedAcrossSections {
+            movedAcrossSections = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, self.reorderDrag == nil else { return }
+                self.viewModel?.clearViewModelCache()
+                UIView.performWithoutAnimation { self.collectionView.reloadData() }
+            }
+        }
     }
 
     /// The lifted item: 1.03 times its size, with a shadow.
@@ -3172,6 +3217,38 @@ extension CCollectionView: UIGestureRecognizerDelegate {
     }
 
     func collectionView(_ collectionView: UICollectionView, moveItemAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
+        if sourceIndexPath.section != destinationIndexPath.section || sections.count > 1 {
+            // Across sections (collections.md, "Across sections"): the view model
+            // sends the new sections; every cell binds to its place again.
+            guard sections.indices.contains(sourceIndexPath.section), sections.indices.contains(destinationIndexPath.section),
+                  sections[sourceIndexPath.section].items.indices.contains(sourceIndexPath.item) else { return }
+            var source = sections[sourceIndexPath.section].items
+            let moved = source.remove(at: sourceIndexPath.item)
+            var target = sourceIndexPath.section == destinationIndexPath.section ? source : sections[destinationIndexPath.section].items
+            target.insert(moved, at: min(destinationIndexPath.item, target.count))
+            let s = sections
+            sections[sourceIndexPath.section] = CCollectionViewModel.Section(key: s[sourceIndexPath.section].key, items: sourceIndexPath.section == destinationIndexPath.section ? target : source, definition: s[sourceIndexPath.section].definition)
+            sections[destinationIndexPath.section] = CCollectionViewModel.Section(key: s[destinationIndexPath.section].key, items: target, definition: s[destinationIndexPath.section].definition)
+            if identities.indices.contains(sourceIndexPath.section), identities.indices.contains(destinationIndexPath.section),
+               identities[sourceIndexPath.section].indices.contains(sourceIndexPath.item) {
+                let id = identities[sourceIndexPath.section].remove(at: sourceIndexPath.item)
+                identities[destinationIndexPath.section].insert(id, at: min(destinationIndexPath.item, identities[destinationIndexPath.section].count))
+            }
+            let (from, to) = (sourceIndexPath, destinationIndexPath)
+            movedAcrossSections = true
+            let alive = viewModel?.serviceLiveness()
+            DispatchQueue.main.async { [weak self] in
+                guard alive?() == true else { return }
+                self?.viewModel?.commitReorder(from: from, to: to)
+                // UIKit has moved the cells with their view models, which are cached
+                // by place: every cell gets a fresh one for the item now at its place.
+                DispatchQueue.main.async {
+                    self?.viewModel?.clearViewModelCache()
+                    UIView.performWithoutAnimation { self?.collectionView.reloadData() }
+                }
+            }
+            return
+        }
         guard sourceIndexPath.section == destinationIndexPath.section,
               sections.indices.contains(sourceIndexPath.section) else { return }
         // UIKit has moved the cell: the sections follow before anything reloads.
@@ -3187,7 +3264,10 @@ extension CCollectionView: UIGestureRecognizerDelegate {
             identities[s].insert(id, at: destinationIndexPath.item)
         }
         let (from, to) = (sourceIndexPath.item, destinationIndexPath.item)
+        let alive = viewModel?.serviceLiveness()
         DispatchQueue.main.async { [weak self] in
+            // The screen's service may be gone one turn later.
+            guard alive?() == true else { return }
             self?.viewModel?.commitReorder(from: from, to: to)
             // Item view models are cached by index: the moved cells still hold
             // their old places' models. Bind every cell to its place again.
@@ -3198,7 +3278,13 @@ extension CCollectionView: UIGestureRecognizerDelegate {
     /// Items stay in their section; each new place gives a light tap.
     func collectionView(_ collectionView: UICollectionView, targetIndexPathForMoveOfItemFromOriginalIndexPath originalIndexPath: IndexPath,
                         atCurrentIndexPath currentIndexPath: IndexPath, toProposedIndexPath proposedIndexPath: IndexPath) -> IndexPath {
-        let target = proposedIndexPath.section == originalIndexPath.section ? proposedIndexPath : currentIndexPath
+        // Across sections only with `acrossSections`, and only into a section that accepts the item.
+        var target = proposedIndexPath.section == originalIndexPath.section ? proposedIndexPath : currentIndexPath
+        if proposedIndexPath.section != originalIndexPath.section, viewModel?.component.properties.reorder?.acrossSections == true,
+           sections.indices.contains(originalIndexPath.section), sections[originalIndexPath.section].items.indices.contains(originalIndexPath.item),
+           viewModel?.reorderAccepts(sections[originalIndexPath.section].items[originalIndexPath.item].data.value, intoSection: proposedIndexPath.section) == true {
+            target = proposedIndexPath
+        }
         if reorderDrag != nil, target != reorderDrag?.at {
             reorderDrag?.at = target
             UIImpactFeedbackGenerator(style: .light).impactOccurred()

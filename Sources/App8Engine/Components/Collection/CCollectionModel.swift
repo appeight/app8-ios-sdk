@@ -27,6 +27,9 @@ extension DSL.Model.Component.Collection {
         let templateName: String?     // Optional single template reference
         let groupBy: String?          // Splits the data into a section per group, as `properties.groupBy`
         let templateKey: String?      // Optional heterogeneous key path e.g. "item.type"
+        /// Reorder across sections (collections.md, "Across sections", 0.7.27):
+        /// an expression over the dragged `item`; false refuses it here.
+        var accepts: String? = nil
     }
 
     struct Properties: Decodable, Sendable {
@@ -85,13 +88,20 @@ extension DSL.Model.Component.Collection {
         let enabled: String?
         let handle: String?
         let onReorder: [DSL.Model.Action]
+        /// Items move between sections too (0.7.27).
+        let acrossSections: Bool
+        /// Whether a section takes the dragged `item` (with `section` in scope),
+        /// for every section; a definition's own `accepts` comes first.
+        let accepts: String?
 
-        private enum CodingKeys: String, CodingKey { case enabled, handle, onReorder }
+        private enum CodingKeys: String, CodingKey { case enabled, handle, onReorder, acrossSections, accepts }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             enabled = try c.decodeScalarOrExpressionIfPresent(forKey: .enabled)
             handle = try? c.decodeIfPresent(String.self, forKey: .handle)
+            acrossSections = (try? c.decodeIfPresent(Bool.self, forKey: .acrossSections)) == true
+            accepts = try? c.decodeScalarOrExpressionIfPresent(forKey: .accepts)
             onReorder = (try c.decodeIfPresent(DSL.Model.ActionList.self, forKey: .onReorder))?.actions ?? []
         }
     }

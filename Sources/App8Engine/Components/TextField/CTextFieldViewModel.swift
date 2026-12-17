@@ -70,12 +70,13 @@ class CTextFieldViewModel: CBaseViewModel<DSL.Model.Component.TextField.C> {
             .sink { [weak self] text in
                 guard let self = self else { return }
                 self.boundWriter?.cancel()
+                // Only while the field takes the text: the change UIKit reports
+                // for it is not typing. Typing right after is (it used to be
+                // dropped for 100 ms, and the variable lagged behind the field).
                 self.isUpdatingFromVariable = true
                 self.currentText = text
                 self.externalTextUpdate.send(text)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    self.isUpdatingFromVariable = false
-                }
+                self.isUpdatingFromVariable = false
             }
             .store(in: &cancellables)
     }

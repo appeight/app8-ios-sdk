@@ -55,6 +55,14 @@ final class FocusManager {
         if pending != nil { DispatchQueue.main.async { [weak self] in self?.retryPending() } }
     }
 
+    /// Forgets `id` only while `view` is the one registered under it: a cell
+    /// whose content is built again registers its new field under the same id
+    /// before the old one leaves, and the old one must not take it away.
+    func unregister(id: String, view: UIView) {
+        guard focusables[id]?.value == nil || focusables[id]?.value === view else { return }
+        unregister(id: id)
+    }
+
     func unregister(id: String) {
         focusables.removeValue(forKey: id)
         focusOrder.removeAll { $0 == id }

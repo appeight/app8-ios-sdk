@@ -11,6 +11,7 @@
 //
 
 import UIKit
+import Combine
 
 enum KeyboardReveal {
 
@@ -33,9 +34,12 @@ enum KeyboardReveal {
     ///     (the bottom with the keyboard's room in it).
     ///   - contentHeight: `contentSize.height`.
     static func offset(showing field: CGRect, gapBelow: CGFloat, offset: CGFloat, height: CGFloat,
-                       topInset: CGFloat, bottomInset: CGFloat, contentHeight: CGFloat) -> CGFloat? {
-        let visibleTop = offset + topInset
-        let visibleBottom = offset + height - bottomInset
+                       topInset: CGFloat, bottomInset: CGFloat, contentHeight: CGFloat,
+                       paddingTop: CGFloat = 0, paddingBottom: CGFloat = 0) -> CGFloat? {
+        // The scroller's own content insets are padding around the content,
+        // not covered: a field may sit in front of them.
+        let visibleTop = offset + topInset - paddingTop
+        let visibleBottom = offset + height - (bottomInset - paddingBottom)
         let visibleHeight = visibleBottom - visibleTop
         guard visibleHeight > 0 else { return nil }
         let wanted = field.height + max(0, gapBelow) <= visibleHeight ? field.maxY + max(0, gapBelow) : field.maxY
@@ -44,8 +48,8 @@ enum KeyboardReveal {
             target += wanted - visibleBottom
         }
         // The field's top stays in view (a field taller than the room shows its top).
-        if field.minY < target + topInset {
-            target = field.minY - topInset
+        if field.minY < target + topInset - paddingTop {
+            target = field.minY - (topInset - paddingTop)
         }
         let minOffset = -topInset
         let maxOffset = max(minOffset, contentHeight + bottomInset - height)
@@ -61,5 +65,128 @@ enum KeyboardReveal {
             .map { $0.minY - field.maxY }
             .min()
             .map { max(0, $0) }
+    }
+}
+
+/// Brings the focused field above the keyboard in one vertical scroller (a
+/// scroll view or a vertical collection, collections.md "The keyboard"): on
+/// focus and on every keyboard change it sets the scroller's bottom room to
+/// the part the keyboard covers (beyond the bottom inset the system already
+/// adds) and scrolls by as little as shows the field and the gap to the next
+/// field. The frames are read one turn after the keyboard notification, after
+/// `system.keyboard.height` has moved the app's layout: a scroller the layout
+/// already lifts above the keyboard is not covered and gets no room, so the
+/// content never moves twice. When scrollers nest, the innermost one that
+/// follows the keyboard takes the field.
+@MainActor
+final class KeyboardFollower {
+    /// Each scroller's follower.
+    private static let followers = NSMapTable<UIScrollView, KeyboardFollower>(keyOptions: .weakMemory, valueOptions: .weakMemory)
+
+    private weak var scrollView: UIScrollView?
+    private weak var content: UIView?
+    private weak var focusManager: FocusManager?
+    /// Weak: a scroller can outlive its screen's service and context (popped
+    /// while the keyboard goes down); nothing here reaches them through `service`.
+    private weak var context: App8Context?
+    private let isActive: () -> Bool
+    private let room: () -> CGFloat
+    private let setRoom: (CGFloat) -> Void
+    private var keyboardEndFrame: CGRect
+    private var cancellables: [AnyCancellable] = []
+
+    /// - Parameters:
+    ///   - content: the view the fields lie in (the scroller itself for a collection).
+    ///   - isActive: whether the scroller scrolls vertically now.
+    ///   - room / setRoom: the scroller's extra bottom room.
+    init(scrollView: UIScrollView, content: UIView, context: App8Context,
+         isActive: @escaping () -> Bool, room: @escaping () -> CGFloat, setRoom: @escaping (CGFloat) -> Void) {
+        self.scrollView = scrollView
+        self.content = content
+        self.focusManager = context.focusManager
+        self.context = context
+        self.isActive = isActive
+        self.room = room
+        self.setRoom = setRoom
+        keyboardEndFrame = context.keyboardService.plainAnimationItem.frame
+        Self.followers.setObject(self, forKey: scrollView)
+        subscribe()
+    }
+
+    /// The scroller left its window (its subscriptions end) or came back (they
+    /// start again from the weak references).
+    func scrollerMoves(toWindow window: UIWindow?) {
+        if window == nil { cancellables.removeAll() } else if cancellables.isEmpty { subscribe() }
+    }
+
+    private func subscribe() {
+        cancellables.removeAll()
+        guard let context, let focusManager else { return }
+        keyboardEndFrame = context.keyboardService.plainAnimationItem.frame
+        cancellables.append(focusManager.focusChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] focusedId in
+                guard focusedId != nil else { return }
+                self?.follow(duration: 0.25, curve: .curveEaseInOut)
+            })
+        // After the app's layout has followed the keyboard (App8Service writes
+        // `system.keyboard.height`, its live constants apply a turn later): a
+        // scroller the layout lifted is measured where it ends. A sheet has
+        // taken its place for the keyboard by then too.
+        cancellables.append(context.keyboardSettled
+            .sink { [weak self] item in
+                self?.keyboardEndFrame = item.frame
+                self?.follow(duration: item.duration ?? 0.25, curve: item.curve ?? .curveEaseInOut)
+            })
+    }
+
+    /// The focused field when this scroller is the innermost following one around it.
+    private func focusedField() -> UIView? {
+        guard let scrollView, let content, let view = focusManager?.focusedView, view.isDescendant(of: content) else { return nil }
+        var current = view.superview
+        while let v = current, v !== scrollView {
+            if let inner = v as? UIScrollView, Self.followers.object(forKey: inner)?.isActive() == true { return nil }
+            current = v.superview
+        }
+        return view
+    }
+
+    func follow(duration: TimeInterval, curve: UIView.AnimationOptions) {
+        guard let scrollView, let content, let window = scrollView.window else { return }
+        guard isActive() else {
+            if room() > 0 { setRoom(0) }
+            return
+        }
+        let keyboardInWindow = keyboardEndFrame.height > 0
+            ? window.convert(keyboardEndFrame, from: window.screen.coordinateSpace) : .zero
+        let field = focusedField()
+        let current = room()
+        // The room is kept while the keyboard is up and a field of this
+        // scroller has the focus; it goes with the keyboard.
+        let covered = field == nil && current == 0 ? 0
+            : KeyboardReveal.overlap(scrollFrame: scrollView.convert(scrollView.bounds, to: window), keyboardFrame: keyboardInWindow)
+        // The safe area UIKit already adds at the bottom lies under the keyboard too.
+        // (The room itself is part of contentInset, so it cancels out here.)
+        let systemBottom = max(0, scrollView.adjustedContentInset.bottom - scrollView.contentInset.bottom)
+        let newRoom = max(0, covered - systemBottom)
+        let target: CGFloat? = field.flatMap { field in
+            let frame = field.convert(field.bounds, to: scrollView)
+            let others = (focusManager?.otherFocusableViews ?? [])
+                .filter { $0.window != nil && !$0.isHidden && $0.isDescendant(of: content) }
+                .map { $0.convert($0.bounds, to: scrollView) }
+            let gap = KeyboardReveal.gapToNext(below: frame, among: others) ?? 0
+            return KeyboardReveal.offset(
+                showing: frame, gapBelow: gap, offset: scrollView.contentOffset.y, height: scrollView.bounds.height,
+                topInset: scrollView.adjustedContentInset.top,
+                bottomInset: scrollView.adjustedContentInset.bottom - current + newRoom,
+                contentHeight: scrollView.contentSize.height,
+                paddingTop: max(0, scrollView.contentInset.top),
+                paddingBottom: max(0, scrollView.contentInset.bottom - current))
+        }
+        guard abs(newRoom - current) > 0.5 || target != nil else { return }
+        UIView.animate(withDuration: duration, delay: 0, options: [curve, .beginFromCurrentState, .allowUserInteraction]) {
+            self.setRoom(newRoom)
+            if let target { scrollView.contentOffset.y = target }
+        }
     }
 }

@@ -51,7 +51,7 @@ final class KeyboardRevealTests: XCTestCase {
     // MARK: - Rendered
 
     /// A scroll view of `count` fields, 48 pt tall, 32 pt apart, 20 pt from the top.
-    static func formJSON(count: Int) -> String {
+    static func formJSON(count: Int, liftedByLayout: Bool = false) -> String {
         let fields = (0..<count).map { i in
             """
             { "type": "textField", "id": "f\(i)", "content": {
@@ -64,7 +64,7 @@ final class KeyboardRevealTests: XCTestCase {
             "layout": { "constraints": [ { "type": "edges", "target": "superview" } ] },
             "children": [ { "type": "scrollView", "id": "form", "content": {
               "properties": { "contentInsetAdjustment": "never" },
-              "layout": { "constraints": [ { "type": "edges", "target": "superview" } ] },
+              "layout": { "constraints": \(liftedByLayout ? Self.liftedEdges : #"[ { "type": "edges", "target": "superview" } ]"#) },
               "children": [ { "type": "stackView", "id": "fields", "content": {
                 "properties": { "axis": "vertical", "spacing": 32, "alignment": "fill" },
                 "layout": { "constraints": [
@@ -74,6 +74,33 @@ final class KeyboardRevealTests: XCTestCase {
                   { "type": "bottom", "target": "superview", "constant": -20 },
                   { "type": "width", "target": "superview", "constant": -32 } ] },
                 "children": [ \(fields) ] } } ] } } ] } }
+        """
+    }
+
+    /// Pinned to the superview, the bottom lifted by `system.keyboard.height`
+    /// (the app moves its layout with the keyboard itself).
+    static let liftedEdges = """
+    [ { "type": "top", "target": "superview" }, { "type": "leading", "target": "superview" },
+      { "type": "trailing", "target": "superview" },
+      { "type": "bottom", "target": "superview", "constant": "{{0 - system.keyboard.height}}" } ]
+    """
+
+    /// A vertical collection of `count` rows, each a 48 pt field and 32 pt below it, 20 pt from the top.
+    static func listJSON(count: Int) -> String {
+        let rows = (0..<count).map { #"{ "n": \#($0) }"# }.joined(separator: ",")
+        return """
+        { "type": "view", "id": "root", "content": {
+            "variables": { "rows": { "type": "array", "initialValue": [ \(rows) ] } },
+            "layout": { "constraints": [ { "type": "edges", "target": "superview" } ] },
+            "children": [ { "type": "collection", "id": "list", "content": {
+              "properties": { "data": "{{rows}}",
+                "layout": { "type": "vertical", "itemHeight": 80, "contentInsets": { "top": 20, "bottom": 20 } } },
+              "layout": { "constraints": [ { "type": "edges", "target": "superview" } ] },
+              "template": { "type": "view", "id": "row", "content": { "children": [
+                { "type": "textField", "id": "field", "content": {
+                  "properties": { "placeholder": "Field {{item.n}}" },
+                  "layout": { "top": 0, "leading": 16, "trailing": 16, "height": 48 } } } ] } }
+            } } ] } }
         """
     }
 
@@ -144,6 +171,52 @@ final class KeyboardRevealTests: XCTestCase {
         postKeyboard(h, height: 336)
         for _ in 0..<3 { h.drain(0.1); h.window?.layoutIfNeeded() }
         XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 0.5)
+    }
+
+    /// collections.md, "The keyboard": the same in a vertical collection (the
+    /// same test as the scroll view's; web: keyboard-reveal.test.ts).
+    func testAFieldInAVerticalCollectionComesAboveTheKeyboard() throws {
+        let h = RenderHarness(size: CGSize(width: 390, height: 844))
+        try h.render(Self.listJSON(count: 14))
+        for _ in 0..<3 { h.drain(0.1); h.window?.layoutIfNeeded() }
+        let list = try XCTUnwrap(h.find(App8CollectionView.self))
+        let target = try field(h, 9)
+        h.service.context.focusManager.didFocus(id: try XCTUnwrap(h.service.context.focusManager.registeredFocusId(of: target)))
+        postKeyboard(h, height: 336)
+        for _ in 0..<3 { h.drain(0.1); h.window?.layoutIfNeeded() }
+        let window = try XCTUnwrap(h.window)
+        let keyboardTop = window.bounds.height - 336
+        let frame = target.convert(target.bounds, to: window)
+        XCTAssertLessThanOrEqual(frame.maxY, keyboardTop + 0.5, "the field is above the keyboard")
+        XCTAssertEqual(frame.maxY + 32, keyboardTop, accuracy: 1, "with the 32 pt to the next field (the list's own 20 pt inset is padding, not covered)")
+        XCTAssertEqual(list.keyboardRoom, 336 - max(0, list.adjustedContentInset.bottom - list.contentInset.bottom), accuracy: 0.5)
+
+        h.service.context.focusManager.didFocus(id: nil)
+        postKeyboard(h, height: 0)
+        for _ in 0..<3 { h.drain(0.1); h.window?.layoutIfNeeded() }
+        XCTAssertEqual(list.keyboardRoom, 0)
+        XCTAssertEqual(list.contentInset.bottom, 20, accuracy: 0.5, "its own bottom inset again")
+    }
+
+    /// scroll-view.md, "The keyboard": a layout that moves with
+    /// `system.keyboard.height` is not moved again: no room, and the scroll
+    /// only shows the field above the lifted bottom.
+    func testALayoutLiftedBySystemKeyboardHeightIsNotMovedTwice() throws {
+        let h = RenderHarness(size: CGSize(width: 390, height: 844))
+        try h.render(Self.formJSON(count: 14, liftedByLayout: true))
+        for _ in 0..<3 { h.drain(0.1); h.window?.layoutIfNeeded() }
+        let scroll = try XCTUnwrap(h.find(App8ZoomingScrollView.self))
+        let target = try field(h, 9)
+        h.service.context.focusManager.didFocus(id: try XCTUnwrap(h.service.context.focusManager.registeredFocusId(of: target)))
+        postKeyboard(h, height: 336)
+        for _ in 0..<4 { h.drain(0.1); h.window?.layoutIfNeeded() }
+        let window = try XCTUnwrap(h.window)
+        let lifted = scroll.convert(scroll.bounds, to: window)
+        XCTAssertLessThanOrEqual(lifted.maxY, window.bounds.height - 336 + window.safeAreaInsets.bottom + 0.5, "the app's layout lifted the scroll view")
+        XCTAssertEqual(scroll.keyboardRoom, 0, "no room on top of the app's own move")
+        let frame = target.convert(target.bounds, to: window)
+        XCTAssertLessThanOrEqual(frame.maxY, lifted.maxY + 0.5, "the field shows above the lifted bottom")
+        XCTAssertEqual(frame.maxY + 32, lifted.maxY, accuracy: 1, "with the gap, once")
     }
 
     /// A scroll view that outlives its screen's service (popped while the keyboard

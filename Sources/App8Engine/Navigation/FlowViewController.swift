@@ -200,11 +200,18 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
     /// The modal on top, if any.
     var presentedModal: ModalViewController? { modals.last }
 
-    /// Forgets `modal` and every modal above it (they went with it).
+    /// Forgets `modal` and every modal above it (they went with it). The
+    /// lowest one hands its result to the action that opened it (`onResult`,
+    /// navigation.md "Result from a modal"); the ones above it hand nothing.
     private func dropModal(_ modal: ModalViewController) {
         guard let i = modals.firstIndex(where: { $0 === modal }) else { return }
+        let lowest = modals[i]
         modals.removeSubrange(i...)
         NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)
+        if let onResult = lowest.onResult, !lowest.closesWithoutResult {
+            lowest.onResult = nil
+            onResult(lowest.pendingResult)
+        }
     }
 
     /// Where the next modal is presented from: the top modal, else the flow.
@@ -218,7 +225,8 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
         grabber: Bool? = nil,
         transition: DSL.Model.ScreenTransition.Resolved? = nil,
         animated: Bool = true,
-        onFailure: (@MainActor () -> Void)? = nil
+        onFailure: (@MainActor () -> Void)? = nil,
+        onResult: (@MainActor (Any?) -> Void)? = nil
     ) async throws {
         // An anchored popup opens only beside an anchor on screen.
         var transition = transition
@@ -246,6 +254,7 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
             params: params.isEmpty ? nil : params,
             context: context
         )
+        modalVC.onResult = onResult
 
         if let transition, transition.kind == .nativeZoom, let zoom = transition.nativeZoom {
             // Native zoom out of an element on the visible screen.
@@ -511,6 +520,8 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
     /// whole chain, only the top one animates.
     func dismissAllModalsAndWait(animated: Bool = true) async {
         guard let bottom = modals.first else { return }
+        // A route closes them: no opener hears of it (its screen is left too).
+        for modal in modals { modal.closesWithoutResult = true }
         await dismissAndWait(bottom, animated: animated)
     }
 
@@ -522,6 +533,15 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
     func dismissModalAndWait(animated: Bool = true) async {
         guard let top = modals.last else { return }
         await dismissAndWait(top, animated: animated)
+    }
+
+    /// `dismiss` with `count` and `result`: closes the top `count` modals
+    /// (all there are, at most); the lowest of them takes the result.
+    func dismissModalAndWait(count: Int, result: Any?, animated: Bool = true) async {
+        guard !modals.isEmpty else { return }
+        let target = modals[max(0, modals.count - max(1, count))]
+        target.pendingResult = result
+        await dismissAndWait(target, animated: animated)
     }
 
     /// Dismisses `modal` (and what it presents) and returns once it is gone.

@@ -173,9 +173,11 @@ final class FlowCoordinator {
         // to be gone and then runs on the presenting screen's stack.
         if case .dismiss = request.type {
             let previous = context.pendingDismissal
+            let count = request.dismissCount
+            let result = request.result
             let gate = Task { @MainActor [weak self] in
                 await previous?.value
-                await self?.currentFlowViewController?.dismissModalAndWait()
+                await self?.currentFlowViewController?.dismissModalAndWait(count: count, result: result)
             }
             context.pendingDismissal = gate
             Task { @MainActor [weak self] in
@@ -279,7 +281,8 @@ final class FlowCoordinator {
                 detents: detents,
                 grabber: grabber,
                 transition: request.transition,
-                onFailure: request.onFailure
+                onFailure: request.onFailure,
+                onResult: request.onResult
             )
             emitVisibleContext()
 
