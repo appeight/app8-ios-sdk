@@ -15,7 +15,8 @@
 //    answer arrived.
 //  - `id`: `cancelRequest` stops it; a cancelled call writes and runs nothing.
 //  - Every call ends at the end of the app's session (`App8Session`): nothing
-//    is written after it.
+//    is written after it. Between `App8.endSession()` and `startSession()` a
+//    call waits; `"session": "none"` sends it anyway (sign-in).
 //
 
 import Foundation
@@ -42,7 +43,7 @@ extension CBaseViewModel {
         let id = action.id.map { "\(resolveActionValue($0, context: context))" }
         let request = (method: action.method, url: urlString, headers: headers, body: SendableValue(body))
         let dataSource = service.dataSource, session = service.context.urlSession, appId = service.context.persistenceId
-        let logger = service.context.logger, path = componentPath
+        let logger = service.context.logger, path = componentPath, bound = action.session != "none"
         RequestRegistry.of(service.context).start(id: id) {
             call.progress(0)
             let delegate = call.progressVariable == nil ? nil : UploadProgressDelegate { sent in
@@ -52,7 +53,13 @@ extension CBaseViewModel {
                 method: request.method, url: request.url, headers: request.headers, body: request.body.value, appId: appId,
                 session: session, delegate: delegate,
                 onFailure: { logger.warning("\($0). componentPath='\(path)'") }
-            ) { try await dataSource.prepareRequest($0) }
+            ) { request in
+                let mine = await App8Session.enter(bound: bound)
+                let prepared = try await dataSource.prepareRequest(request)
+                try await App8Session.check(mine, bound: bound)
+                try Task.checkCancellation()
+                return prepared
+            }
             // Cancelled (cancelRequest, a newer call with the same id, the session ended): nothing more.
             guard !Task.isCancelled else { return }
             call.finish(response)

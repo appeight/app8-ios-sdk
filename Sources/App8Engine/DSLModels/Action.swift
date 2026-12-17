@@ -113,6 +113,8 @@ extension DSL.Model {
         /// request: variable that follows the call from 0 to 1 (body sent, then answered). Since 0.7.27.
         /// `scope: app` keeps the call and its callbacks going when the screen is gone; `id` names it for `cancelRequest`.
         var progressVariable: String?
+        /// request: "none" sends it between `App8.endSession()` and `startSession()` (sign-in). Since 0.7.27.
+        var session: String?
         /// request / reloadDatasource: run on success (request: 2xx, with
         /// `response` in scope). One action or an array.
         var onSuccess: ActionList?

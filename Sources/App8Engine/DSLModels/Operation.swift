@@ -18,6 +18,8 @@ extension DSL.Model {
         let paging: Paging?
         /// Key that identifies an item of an array result (default `id`).
         let itemId: String?
+        /// "none": runs between `App8.endSession()` and `startSession()` (sign-in). Since 0.7.27.
+        let session: String?
 
         struct Paging: Decodable, Sendable {
             let size: Int?

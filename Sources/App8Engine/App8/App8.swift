@@ -31,17 +31,34 @@ public struct App8 {
         #endif
     }()
 
-    /// Removes the `persist: true` variables and the stored photos (photos.md) of every app on this device
-    /// (Android `App8.clearPersistedData(context)`). Hosts call it when their
-    /// signed-in user changes so the next user's apps start from their initial
-    /// values. Close running instances first: they keep their values in memory
-    /// and would write them back. It also ends the app's session: app-scope
-    /// requests and live subscriptions stop and write nothing more.
+    /// First step of an account change (host-integration.md, "Account change"): everything of the
+    /// old session stops. Running calls, app-scope requests and live subscriptions end and write
+    /// nothing; the `persist: true` variables and the stored photos (photos.md) of every app on
+    /// this device are removed; queries on screen go back to loading and send nothing. Until
+    /// `startSession()`, calls wait, except those with `"session": "none"` (sign-in).
+    /// Close running instances first if the next account must start from initial values: they
+    /// keep their values in memory and would write them back.
     @MainActor
-    public static func clearPersistedData() {
+    public static func endSession() {
         App8Session.end()
         VariablePersistence.clearAll()
         PhotoStore.clearAll()
+    }
+
+    /// Second step of an account change: call it once `prepareRequest` adds the new account's
+    /// credentials. Waiting calls go out and queries on screen load again.
+    @MainActor
+    public static func startSession() {
+        App8Session.start()
+    }
+
+    /// `endSession()` and `startSession()` at once (Android `App8.clearPersistedData(context)`).
+    /// Call it only after the host has changed its credentials: queries on screen load again
+    /// right away, through `prepareRequest`.
+    @MainActor
+    public static func clearPersistedData() {
+        endSession()
+        startSession()
     }
 }
 

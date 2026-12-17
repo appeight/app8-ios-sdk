@@ -32,6 +32,9 @@ final class Query {
     private var loadingMore = false
     private var changes: AnyCancellable?
     private var sessionEnd: AnyCancellable?
+    private var sessionStart: AnyCancellable?
+    /// Ended with the session: loads again when the next one opens.
+    private var waitingForSession = false
     private let finished = PassthroughSubject<Void, Never>()
     /// Fires when a first-page load or refresh ends, for the refresh control.
     var didFinishLoading: AnyPublisher<Void, Never> { finished.eraseToAnyPublisher() }
@@ -39,11 +42,15 @@ final class Query {
     init(name: String, definition: VariableQuery, store: any VariableStoreProtocol, runner: OperationRunner) {
         self.name = name; self.definition = definition; self.store = store; self.runner = runner
         params = resolveParams()
-        // The session's end (account change): no answer of a load started before it is written;
-        // the query starts over for the next account (a manual one goes back to idle).
+        // The session's end (account change): no answer of a load started before it is written,
+        // the data is gone and nothing is sent; the query loads again when the next session opens
+        // (a manual one goes back to idle).
         sessionEnd = NotificationCenter.default.publisher(for: .app8SessionEnded)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.sessionEnded() } }
+        sessionStart = NotificationCenter.default.publisher(for: .app8SessionStarted)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.sessionStarted() } }
         guard !definition.isManual else { return }
         let reads = ExpressionDependencies.names(in: Self.strings(in: definition.params ?? [:]))
         if reads?.isEmpty != true {
@@ -62,6 +69,7 @@ final class Query {
     }
 
     private func paramsMayHaveChanged() {
+        guard !waitingForSession else { return }
         let now = resolveParams()
         guard !(now as NSDictionary).isEqual(to: params) else { return }
         params = now
@@ -75,9 +83,17 @@ final class Query {
         if definition.isManual {
             try? store?.setValue(name: name, value: QueryValue.idle)
         } else {
-            params = resolveParams()
-            load(keepingData: false)
+            try? store?.setValue(name: name, value: QueryValue.make(status: "loading"))
+            waitingForSession = true
+            if App8Session.isOpen { sessionStarted() }
         }
+    }
+
+    private func sessionStarted() {
+        guard waitingForSession, App8Session.isOpen else { return }
+        waitingForSession = false
+        params = resolveParams()
+        load(keepingData: false)
     }
 
     func reload() {
@@ -86,6 +102,7 @@ final class Query {
     }
 
     private func load(keepingData: Bool) {
+        waitingForSession = false
         if runner.isLive(definition.operation) { return subscribe(keepingData: keepingData) }
         generation += 1
         let mine = generation
