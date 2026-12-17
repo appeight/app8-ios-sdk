@@ -37,6 +37,27 @@ private final class ContentSheetDataSource: App8DataSource, @unchecked Sendable 
 @MainActor
 final class SheetContentDetentTests: XCTestCase {
 
+    /// A view pinned only to the bottom counts in the measured height, below the others.
+    func testBottomPinnedViewCounts() {
+        let root = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 1))
+        let top = UIView(), bottom = UIView()
+        for v in [top, bottom] { v.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(v) }
+        NSLayoutConstraint.activate([
+            top.topAnchor.constraint(equalTo: root.topAnchor, constant: 20), top.heightAnchor.constraint(equalToConstant: 40),
+            top.leadingAnchor.constraint(equalTo: root.leadingAnchor), top.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            bottom.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16), bottom.heightAnchor.constraint(equalToConstant: 50),
+            bottom.leadingAnchor.constraint(equalTo: root.leadingAnchor), bottom.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+        ])
+        func fit() -> CGFloat {
+            root.systemLayoutSizeFitting(CGSize(width: 390, height: 0), withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
+        }
+        XCTAssertLessThan(fit(), 70, "without help the bottom view hangs over the top one")
+        let stacking = SheetContentDetent.bottomPinnedStacking(in: root)
+        NSLayoutConstraint.activate(stacking)
+        XCTAssertEqual(fit(), 20 + 40 + 50 + 16, accuracy: 0.5)
+        NSLayoutConstraint.deactivate(stacking)
+    }
+
     func testContentDecodes() throws {
         let list = try JSONDecoder().decode([DSL.Model.Action.SheetDetent].self, from: Data(#"["content", 250, "60%", "large"]"#.utf8))
         XCTAssertEqual(list, [.content, .fixed(250), .fraction(0.6), .large])
