@@ -5,6 +5,9 @@ extension DSL.Model {
         case longPress
         // TextField triggers
         case onTextChange
+        case onSubmit           // Return on a text field (before its `tap` actions)
+        case onFocus            // a text field or text view gains the focus (0.7.27)
+        case onBlur             // … and loses it
         // Collection triggers
         case onItemTap
         case onRefresh
@@ -25,6 +28,10 @@ extension DSL.Model {
         case onVideoStall       // buffering (timeControlStatus -> .waitingToPlayAtSpecifiedRate)
         case onVideoError       // AVPlayerItem.status == .failed
         case onTimeMark         // a marks[] boundary crossed (overlay: $markId)
+        // webView triggers (0.7.27; scope `navigation`, `error`)
+        case onNavigate
+        case onLoad
+        case onError
     }
 
     public struct Action: Decodable, Sendable {
@@ -103,6 +110,9 @@ extension DSL.Model {
         var body: AnyCodableValue?
         /// request: variable that receives `{ status, body, headers }`.
         var resultVariable: String?
+        /// request: variable that follows the call from 0 to 1 (body sent, then answered). Since 0.7.27.
+        /// `scope: app` keeps the call and its callbacks going when the screen is gone; `id` names it for `cancelRequest`.
+        var progressVariable: String?
         /// request / reloadDatasource: run on success (request: 2xx, with
         /// `response` in scope). One action or an array.
         var onSuccess: ActionList?
@@ -150,6 +160,10 @@ extension DSL.Model {
         // openRoute (routes.md): a path, with an optional query (expression)
         var path: String?
 
+        // flow (flows.md): the flow's id, and the step after which to look
+        var flow: String?
+        var from: String?
+
         // Emit (host event bus)
         /// Event name for `.emit` actions. Convention: dotted lowercase
         /// (e.g. `connect.tapped`). Host code filters on this.
@@ -157,6 +171,9 @@ extension DSL.Model {
         /// Payload values support `{{var}}` interpolation in string values;
         /// non-string scalars pass through unchanged.
         var payload: [String: AnyCodableValue]?
+
+        /// requestPermission: notifications | contacts | camera | photos | microphone (0.7.27).
+        var permission: String?
 
         // requestNotificationPermission: what runs after the answer
         var onGranted: ActionList?
@@ -174,7 +191,12 @@ extension DSL.Model {
         /// capturePhoto: chooser texts `camera`, `library`, `cancel` (expressions).
         var labels: [String: String]?
         /// capturePhoto: runs when the user closes the camera, library or chooser.
+        /// openURL web flow: runs when the user closes the flow.
         var onCancel: ActionList?
+        /// openURL: makes a web flow; the link start that closes it (expression). Since 0.7.27.
+        var returnURL: String?
+        /// openURL web flow: runs on the return, with `returned` in scope.
+        var onReturn: ActionList?
         /// deletePhoto: the `photo://` reference (expression).
         var ref: String?
 
@@ -252,6 +274,7 @@ extension DSL.Model {
             // URL
             case openURL                  // Open a URL in Safari/system handler
             case openRoute                // Navigate by one of the app's routes (routes.md)
+            case flow                     // Show the first step of a flow whose `when` holds (flows.md)
 
             // Host event bus — engine forwards `name` + `payload` to subscribers
             // registered via `App8.Instance.subscribe(...)`. The engine itself
@@ -285,9 +308,12 @@ extension DSL.Model {
             case loadMore                 // Load a query variable's next page
             case patchArrayItem           // Write the `set` fields of the items matched by `matchBy`
             case reloadDatasource         // Refetch `source` and update every variable bound to it
+            case cancelRequest            // Stop the running `request` with `id` (0.7.27)
 
             // Notification permission: system prompt once, then onGranted / onDenied
             case requestNotificationPermission
+            case requestPermission        // One permission's system prompt; onSuccess / onError (0.7.27)
+            case openSettings             // The app's page in Settings (0.7.27)
 
             // Photos (photos.md): camera / library into a stored `photo://` reference
             case capturePhoto
@@ -342,6 +368,7 @@ extension DSL.Model {
             case large              // system full height
             case fixed(Double)      // absolute height in points
             case fraction(Double)   // 0…1 of the largest detent height
+            case content            // as tall as the screen's content, following it (0.7.27)
 
             public init(from decoder: any Decoder) throws {
                 let c = try decoder.singleValueContainer()
@@ -354,6 +381,7 @@ extension DSL.Model {
                 switch s.lowercased() {
                 case "medium": self = .medium
                 case "large":  self = .large
+                case "content": self = .content
                 default:
                     if s.hasSuffix("%"), let pct = Double(s.dropLast()) {
                         self = .fraction(pct / 100)

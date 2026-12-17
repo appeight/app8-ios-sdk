@@ -34,7 +34,7 @@ enum ActionHTTPRequest {
 
     /// Builds the request. An unparsable URL yields `nil` (reported as a
     /// status-0 error when performed).
-    static func make(method: String?, url: String, headers: [String: String], body: Any?) -> URLRequest? {
+    static func make(method: String?, url: String, headers: [String: String], body: Any?, file: RequestBody.Encoded? = nil) -> URLRequest? {
         guard let parsed = URL(string: url.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = parsed.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             return nil
@@ -45,8 +45,13 @@ enum ActionHTTPRequest {
         for (name, value) in headers {
             request.setValue(value, forHTTPHeaderField: name)
         }
-        // GET sends no body.
-        if request.httpMethod != "GET", let body, !(body is NSNull) {
+        // GET sends no body. A file or form (operations.md, "Sending files") as its bytes.
+        if request.httpMethod != "GET", let file {
+            request.httpBody = file.data
+            if request.value(forHTTPHeaderField: "Content-Type") == nil {
+                request.setValue(file.contentType, forHTTPHeaderField: "Content-Type")
+            }
+        } else if request.httpMethod != "GET", file == nil, let body, !(body is NSNull) {
             let safe = VariablePersistence.jsonSafe(body)
             if let data = try? JSONSerialization.data(withJSONObject: safe, options: [.fragmentsAllowed]) {
                 request.httpBody = data
@@ -63,6 +68,7 @@ enum ActionHTTPRequest {
     static func perform(
         _ request: URLRequest?,
         session: URLSession,
+        delegate: URLSessionTaskDelegate? = nil,
         prepare: (URLRequest) async throws -> URLRequest
     ) async -> Response {
         guard let request else {
@@ -70,7 +76,7 @@ enum ActionHTTPRequest {
         }
         do {
             let prepared = try await prepare(request)
-            let (data, urlResponse) = try await session.data(for: prepared)
+            let (data, urlResponse) = try await session.data(for: prepared, delegate: delegate)
             let http = urlResponse as? HTTPURLResponse
             var headers: [String: String] = [:]
             for (key, value) in http?.allHeaderFields ?? [:] {

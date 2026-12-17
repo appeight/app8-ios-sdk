@@ -62,7 +62,7 @@ extension DSL.Model {
             case key(Key), custom(String)
             
             enum Key: String, Codable {
-                case screen, view, button, image, icon, striplet, label, textField, textView, list, scrollView, tabBarScreen, collection, map, stackView, shape, tableView, activityIndicator, toggle, slider, pageControl, picker, shimmer, datePicker, video, native
+                case screen, view, button, image, icon, striplet, label, textField, textView, list, scrollView, tabBarScreen, collection, map, stackView, shape, tableView, activityIndicator, toggle, slider, pageControl, picker, shimmer, datePicker, video, native, webView
             }
             
             func isOneOf(_ keys: Key...) -> Bool {
@@ -293,6 +293,8 @@ extension DSL.Model.Component {
                 self.base = try ConcreteEntity<ActivityIndicator.C>(from: decoder)
             case .key(.toggle):
                 self.base = try ConcreteEntity<Toggle.C>(from: decoder)
+            case .key(.webView):
+                self.base = try ConcreteEntity<WebView.C>(from: decoder)
             case .key(.slider):
                 self.base = try ConcreteEntity<Slider.C>(from: decoder)
             case .key(.pageControl):
@@ -376,6 +378,9 @@ extension DSL.Model.Component {
                 return entity.content
             }
             if let entity = base as? ConcreteEntity<Slider.C> {
+                return entity.content
+            }
+            if let entity = base as? ConcreteEntity<WebView.C> {
                 return entity.content
             }
             if let entity = base as? ConcreteEntity<PageControl.C> {

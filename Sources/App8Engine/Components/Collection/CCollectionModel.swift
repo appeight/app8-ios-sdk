@@ -72,6 +72,28 @@ extension DSL.Model.Component.Collection {
 
         /// Keeps an item in view (collections.md, "Scroll to an Item"). Since 0.7.27.
         let scrollToItem: ScrollToItem?
+
+        /// Items the user drags into a new order (collections.md, "Reorder"). Since 0.7.27.
+        let reorder: Reorder?
+    }
+
+    /// `reorder`: `enabled` (boolean or expression, default true), `handle`
+    /// (the id of a component in the item that starts a drag at once; a long
+    /// press on the item always does), `onReorder` (actions with
+    /// `reorder.items`, `reorder.from`, `reorder.to`, `reorder.id` in scope).
+    struct Reorder: Decodable, Sendable {
+        let enabled: String?
+        let handle: String?
+        let onReorder: [DSL.Model.Action]
+
+        private enum CodingKeys: String, CodingKey { case enabled, handle, onReorder }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            enabled = try c.decodeScalarOrExpressionIfPresent(forKey: .enabled)
+            handle = try? c.decodeIfPresent(String.self, forKey: .handle)
+            onReorder = (try c.decodeIfPresent(DSL.Model.ActionList.self, forKey: .onReorder))?.actions ?? []
+        }
     }
 
     /// `scrollToItem`: `id` (expression) matched with the items' identity,

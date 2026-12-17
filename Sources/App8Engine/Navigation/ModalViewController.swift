@@ -19,6 +19,9 @@ final class ModalViewController: UIViewController {
     /// Called once the modal finished dismissing, however it was dismissed.
     var onDidDismiss: (() -> Void)?
 
+    /// A native sheet with a `"content"` detent: measures the top screen.
+    var contentDetent: SheetContentDetent?
+
     /// Owns delegate duties for the modal's own navigation stack (intra-modal
     /// custom push/pop transitions + context notifications).
     private let navTransitionCoordinator = App8NavTransitionCoordinator()
@@ -124,8 +127,10 @@ final class ModalViewController: UIViewController {
 
         guard !isHandlingRequest else { return }
 
-        // Only handle requests while this modal is presented.
+        // Only handle requests while this modal is presented, and only the
+        // modal on top: one that presents another modal leaves them to it.
         guard isBeingPresented || presentingViewController != nil else { return }
+        guard presentedViewController == nil || presentedViewController?.isBeingDismissed == true else { return }
 
         // The flow coordinator dismisses modals (and holds later requests until
         // the dismissal is done). From here on this modal is leaving: requests
@@ -207,6 +212,10 @@ final class ModalViewController: UIViewController {
 
     func popScreen(animated: Bool = true) {
         navController.popViewController(animated: animated)
+    }
+
+    func popToRoot() {
+        if navController.viewControllers.count > 1 { navController.popToRootViewController(animated: true) }
     }
 
     func dismissModal(animated: Bool = true) {

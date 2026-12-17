@@ -893,6 +893,23 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         stateManager.currentStateNameValue
     }
 
+    /// The state a text input had before its `disabled` state (text-field.md, Disabled look).
+    private var stateBeforeDisabled: String??
+
+    /// A text field or text view whose `isEnabled` is false shows its state
+    /// named `disabled`, when it has one; a focused one takes it once it loses
+    /// the focus. Enabled again, it goes back to the state it had.
+    func followDisabledState(enabled: Bool, focused: Bool) {
+        guard component.states?["disabled"] != nil else { return }
+        if !enabled, !focused, currentStateName != "disabled" {
+            stateBeforeDisabled = .some(currentStateName)
+            setState("disabled", animated: true)
+        } else if enabled, currentStateName == "disabled", let before = stateBeforeDisabled {
+            stateBeforeDisabled = nil
+            setState(before ?? component.defaultStateName.flatMap { $0.contains("{{") ? resolvePropertyToString($0) : $0 }, animated: true)
+        }
+    }
+
     // MARK: - Trigger API
 
     /// Fire a trigger - looks up state name in component.triggers
@@ -913,7 +930,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             case .timer:
                 startTimer(for: event)
             case .appear:
-                executeAction(event.action)
+                for action in event.actions { executeAction(action) }
             case .disappear:
                 break // handled by cancelEventTriggers
             }
@@ -925,7 +942,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         // Fire disappear events before cancelling.
         if let events = component.onEvent {
             for event in events where event.event == .disappear {
-                executeAction(event.action)
+                for action in event.actions { executeAction(action) }
             }
         }
 
@@ -940,10 +957,10 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         let initialDelay = event.delay ?? 0
         let repeats = event.repeats ?? false
         let interval = event.interval ?? event.delay ?? 1.0
-        let action = event.action
+        let actions = event.actions
 
         if initialDelay == 0 {
-            runTimerTick(action)
+            runTimerTick(actions)
 
             if repeats {
                 let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] timer in
@@ -952,7 +969,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                         return
                     }
                     Task { @MainActor in
-                        self.runTimerTick(action)
+                        self.runTimerTick(actions)
                     }
                 }
                 activeTimers.append(timer)
@@ -961,7 +978,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             let timer = Timer.scheduledTimer(withTimeInterval: initialDelay, repeats: false) { [weak self] _ in
                 guard let self = self else { return }
                 Task { @MainActor in
-                    self.runTimerTick(action)
+                    self.runTimerTick(actions)
 
                     if repeats && !self.activeTimers.isEmpty {
                         let repeatTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] timer in
@@ -970,7 +987,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                                 return
                             }
                             Task { @MainActor in
-                                self.runTimerTick(action)
+                                self.runTimerTick(actions)
                             }
                         }
                         self.activeTimers.append(repeatTimer)
@@ -982,9 +999,9 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
     }
 
     /// A `timer` tick: refresh `now()` / `today()` readers, then run the action.
-    private func runTimerTick(_ action: DSL.Model.Action) {
+    private func runTimerTick(_ actions: [DSL.Model.Action]) {
         service.appVariableStore.pulseClock()
-        executeAction(action)
+        for action in actions { executeAction(action) }
     }
 
     /// Expand an action's transition reference into its concrete resolved form,
@@ -1013,6 +1030,8 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
     /// with the same store and an extended `context`, so every action type
     /// works at every depth.
     func executeAction(_ action: DSL.Model.Action, context: VariableContext? = nil, store: VariableStoreProtocol? = nil) {
+        // A text typed in the last 50 ms reaches its bound variable first.
+        BoundTextWriter.flushAll()
         if action.type.isVariableAction {
             let targetStore = store ?? variableStore
             let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
@@ -1055,6 +1074,12 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
 
         case .request:
             runRequest(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
+        case .cancelRequest:
+            let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
+            if let raw = action.id, !raw.isEmpty {
+                RequestRegistry.of(service.context).cancel(id: "\(resolveActionValue(raw, context: ctx))")
+            }
 
         case .runOperation:
             runOperation(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
@@ -1239,8 +1264,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
 
         case .focus:
             if let targetId = action.target {
-                let fullPath = targetId.contains(".") ? targetId : "\(componentPath).\(targetId)"
-                service.context.focusManager.focus(id: fullPath)
+                service.context.focusManager.focus(target: targetId, from: componentPath)
             }
 
         case .focusNext:
@@ -1300,6 +1324,9 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                 UISelectionFeedbackGenerator().selectionChanged()
             }
 
+        case .openURL where action.returnURL != nil:
+            runWebFlow(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
         case .openURL:
             if let urlString = action.url {
                 let resolved = context.map { "\(resolveProperty(urlString, context: $0))" } ?? resolvePropertyToString(urlString)
@@ -1336,6 +1363,9 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                     }
                 }
             }
+
+        case .flow:
+            runFlow(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()))
 
         case .openRoute:
             guard let raw = action.path, !raw.isEmpty else {
@@ -1375,6 +1405,12 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                 }
             }
 
+        case .requestPermission:
+            runRequestPermission(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
+        case .openSettings:
+            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+
         case .capturePhoto:
             runCapturePhoto(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
 
@@ -1395,8 +1431,12 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
             let seconds = SystemActions.seconds(action.seconds.map { resolveActionValue($0.value, context: ctx) })
             let then = action.then?.actions ?? []
-            WaitTimers.start(id: action.id, screen: screenScopeStore, seconds: seconds) { [weak self] in
-                guard let self else { return }
+            // scope "app": not tied to the screen (the call holds this view model), ends with the session.
+            let appScope = action.scope == .app
+            let kept: AnyObject? = appScope ? self : nil
+            let generation = App8Session.generation
+            WaitTimers.start(id: action.id, screen: appScope ? service.appVariableStore : screenScopeStore, seconds: seconds) { [weak self] in
+                guard let self, kept != nil || !appScope, App8Session.generation == generation else { return }
                 for next in then { self.executeAction(next, context: ctx, store: store) }
             }
 
@@ -1441,55 +1481,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         }
     }
 
-    /// `request`: an HTTP call through the host's `prepareRequest` hook. The
-    /// rest of the action list does not wait for it. On completion
-    /// `resultVariable` is written, then `onSuccess` (2xx) or `onError`
-    /// (anything else; status 0 = network failure, timeout or host rejection)
-    /// run with `response` (`{ status, body, headers }`) in scope. When this
-    /// component is gone by then, the callbacks are dropped; an app-scope
-    /// `resultVariable` is still written.
-    private func runRequest(_ action: DSL.Model.Action, context: VariableContext, store: VariableStoreProtocol?) {
-        guard let rawURL = action.url else {
-            service.context.logger.warning("request without 'url' — ignored. componentPath='\(componentPath)'")
-            return
-        }
-        let urlString = "\(resolveActionValue(rawURL, context: context))"
-        let headers = (action.headers ?? [:]).mapValues { "\(resolveActionValue($0, context: context))" }
-        let body = action.body.map { resolveActionValue($0.value, context: context) }
-        let request = ActionHTTPRequest.make(method: action.method, url: urlString, headers: headers, body: body)
-        if request == nil {
-            service.context.logger.warning("request: '\(urlString)' is not an absolute http(s) URL. componentPath='\(componentPath)'")
-        }
-        let resultVariable = action.resultVariable.flatMap { $0.isEmpty ? nil : $0 }
-        let onSuccess = action.onSuccess?.actions ?? []
-        let onError = action.onError?.actions ?? []
-        let dataSource = service.dataSource
-        let session = service.context.urlSession
-        let appStore = service.appVariableStore
-        let logger = service.context.logger
-        Task { @MainActor [weak self] in
-            let response = await ActionHTTPRequest.perform(request, session: session) { try await dataSource.prepareRequest($0) }
-            let value = response.dictionary
-            guard let self else {
-                // The component is gone: drop the callbacks, keep app state.
-                if let resultVariable, appStore.hasVariable(name: resultVariable) {
-                    try? appStore.setValue(name: resultVariable, value: value)
-                }
-                return
-            }
-            if let resultVariable {
-                do {
-                    try (store ?? self.variableStore).setValue(name: resultVariable, value: value)
-                } catch {
-                    logger.error("request: could not write resultVariable '\(resultVariable)': \(error)")
-                }
-            }
-            let scoped = context.overlaying("response", value: value)
-            for child in response.isSuccess ? onSuccess : onError {
-                self.executeAction(child, context: scoped, store: store)
-            }
-        }
-    }
+    // `request` and `cancelRequest`: CBaseViewModel+Requests.swift.
 }
 
 // MARK: - Operations
@@ -1504,8 +1496,11 @@ extension CBaseViewModel {
         let params = (action.params ?? [:]).mapValues { resolveActionValue($0.value, context: context) }
         let resultVariable = action.resultVariable.flatMap { $0.isEmpty ? nil : $0 }
         let appStore = service.appVariableStore, runner = service.operations, logger = service.context.logger
+        let session = App8Session.generation
         Task { @MainActor [weak self] in
             let answer = await runner.run(name, params: params)
+            // An answer for the account before the session ended writes and runs nothing.
+            guard App8Session.generation == session else { return }
             let ok = answer.response.isSuccess
             if ok, let resultVariable {
                 // As for `request`: a gone screen still writes app state.

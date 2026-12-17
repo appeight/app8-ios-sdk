@@ -135,7 +135,7 @@ extension A8 {
     class DataSource: @unchecked Sendable, DataSourceProtocol {
 
         /// Strong reference for async operation safety.
-        private let ds: App8DataSource
+        let ds: App8DataSource
 
         /// Works out numbers that follow the screen's size (`ScreenNumbers`) in every document handed on. Set once, before the first load.
         var prepareDocument: (@MainActor (Data) -> Data)?

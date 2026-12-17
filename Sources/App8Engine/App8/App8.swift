@@ -35,9 +35,11 @@ public struct App8 {
     /// (Android `App8.clearPersistedData(context)`). Hosts call it when their
     /// signed-in user changes so the next user's apps start from their initial
     /// values. Close running instances first: they keep their values in memory
-    /// and would write them back.
+    /// and would write them back. It also ends the app's session: app-scope
+    /// requests and live subscriptions stop and write nothing more.
     @MainActor
     public static func clearPersistedData() {
+        App8Session.end()
         VariablePersistence.clearAll()
         PhotoStore.clearAll()
     }
@@ -236,6 +238,8 @@ final class A8: App8.DebugInstance {
 
     @discardableResult
     public func open(link: URL) -> Bool {
+        // The open web flow's return link closes it and opens nothing else.
+        if context.webFlow?.take(link) == true { return true }
         guard let router = context.router else {
             // Before the app has loaded: kept and tried with the first screen.
             earlyLink = link
@@ -245,6 +249,7 @@ final class A8: App8.DebugInstance {
     }
 
     private func attachRouter(app: DSL.Model.App, appService: App8Service, coordinator: FlowCoordinator) {
+        appService.setFlows(app.flows)
         let router = context.router ?? RouteRouter(app: app, service: appService, context: context)
         context.router = router
         if let link = earlyLink {

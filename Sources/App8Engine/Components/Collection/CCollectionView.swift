@@ -103,6 +103,9 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     /// deferred re-apply runs only if it is still current. Cleared when the user drags.
     private var pendingRestoreToken: Int?
     private var restoreTokenCounter = 0
+    /// Reorder (collections.md, "Reorder"): the drag in progress.
+    fileprivate var reorderDrag: ReorderDrag?
+    fileprivate var reorderGestures: [UILongPressGestureRecognizer] = []
 
     // MARK: - Setup
 
@@ -144,6 +147,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         configureLayout()
 
         bindSections()
+        installReorderGestures()
         bindCurrentPageVariable()
         bindScrollToItem()
         bindLayoutExpressions()
@@ -2995,4 +2999,181 @@ final class App8CollectionView: UICollectionView {
     }
 
     static let edgeWidth: CGFloat = BackSwipeEdge.width
+}
+
+
+// MARK: - Reorder (collections.md, "Reorder")
+
+/// A drag of one item: where it started, where it stands, the lifted cell.
+struct ReorderDrag {
+    let from: IndexPath
+    var at: IndexPath
+    weak var cell: UICollectionViewCell?
+    var autoscroll: CADisplayLink?
+    var location: CGPoint = .zero
+}
+
+extension CCollectionView: UIGestureRecognizerDelegate {
+
+    /// A long press on an item, and a press on its handle that starts at once.
+    fileprivate func installReorderGestures() {
+        guard viewModel?.component.properties.reorder != nil, reorderGestures.isEmpty else { return }
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(handleReorderGesture(_:)))
+        press.minimumPressDuration = 0.4
+        press.delegate = self
+        let handle = UILongPressGestureRecognizer(target: self, action: #selector(handleReorderGesture(_:)))
+        handle.minimumPressDuration = 0
+        handle.delegate = self
+        handle.name = "app8.reorder.handle"
+        collectionView.addGestureRecognizer(press)
+        collectionView.addGestureRecognizer(handle)
+        reorderGestures = [press, handle]
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard reorderGestures.contains(where: { $0 === gestureRecognizer }) else {
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
+        guard viewModel?.reorderEnabled == true, reorderDrag == nil else { return false }
+        let point = gestureRecognizer.location(in: collectionView)
+        guard let indexPath = collectionView.indexPathForItem(at: point) else { return false }
+        if gestureRecognizer.name == "app8.reorder.handle" {
+            return touchIsOnHandle(point, at: indexPath)
+        }
+        return true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        false
+    }
+
+    /// The point lies on the item's `handle` component (by id).
+    private func touchIsOnHandle(_ point: CGPoint, at indexPath: IndexPath) -> Bool {
+        guard let id = viewModel?.component.properties.reorder?.handle, !id.isEmpty,
+              let cell = collectionView.cellForItem(at: indexPath) else { return false }
+        let local = collectionView.convert(point, to: cell)
+        var hit = cell.hitTest(local, with: nil)
+        while let view = hit, view !== cell {
+            if view.accessibilityIdentifier == id { return true }
+            hit = view.superview
+        }
+        return false
+    }
+
+    @objc fileprivate func handleReorderGesture(_ gesture: UILongPressGestureRecognizer) {
+        let point = gesture.location(in: collectionView)
+        switch gesture.state {
+        case .began:
+            guard let indexPath = collectionView.indexPathForItem(at: point),
+                  collectionView.beginInteractiveMovementForItem(at: indexPath) else {
+                gesture.state = .cancelled
+                return
+            }
+            let cell = collectionView.cellForItem(at: indexPath)
+            reorderDrag = ReorderDrag(from: indexPath, at: indexPath, cell: cell, location: point)
+            lift(cell, true)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            let link = CADisplayLink(target: self, selector: #selector(reorderAutoscroll))
+            link.add(to: .main, forMode: .common)
+            reorderDrag?.autoscroll = link
+            collectionView.updateInteractiveMovementTargetPosition(point)
+        case .changed:
+            reorderDrag?.location = point
+            collectionView.updateInteractiveMovementTargetPosition(point)
+        case .ended:
+            finishReorder(commit: true)
+        default:
+            finishReorder(commit: false)
+        }
+    }
+
+    private func finishReorder(commit: Bool) {
+        guard let drag = reorderDrag else { return }
+        drag.autoscroll?.invalidate()
+        if commit { collectionView.endInteractiveMovement() } else { collectionView.cancelInteractiveMovement() }
+        lift(drag.cell, false)
+        reorderDrag = nil
+    }
+
+    /// The lifted item: 1.03 times its size, with a shadow.
+    private func lift(_ cell: UICollectionViewCell?, _ up: Bool) {
+        guard let cell else { return }
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            cell.transform = up ? CGAffineTransform(scaleX: 1.03, y: 1.03) : .identity
+            cell.layer.shadowColor = UIColor.black.cgColor
+            cell.layer.shadowOpacity = up ? 0.18 : 0
+            cell.layer.shadowRadius = up ? 12 : 0
+            cell.layer.shadowOffset = CGSize(width: 0, height: up ? 6 : 0)
+        }
+        cell.layer.zPosition = up ? 1 : 0
+    }
+
+    /// Near the collection's edges the list scrolls under the finger, faster the closer it is.
+    @objc private func reorderAutoscroll() {
+        guard let drag = reorderDrag else { return }
+        let horizontal = viewModel?.component.properties.layout?.type == .horizontal
+        let visible = CGRect(origin: collectionView.contentOffset, size: collectionView.bounds.size)
+        let edge: CGFloat = 60
+        let p = drag.location
+        var step: CGFloat = 0
+        if horizontal {
+            if p.x < visible.minX + edge { step = -(edge - (p.x - visible.minX)) / 4 }
+            if p.x > visible.maxX - edge { step = (edge - (visible.maxX - p.x)) / 4 }
+        } else {
+            if p.y < visible.minY + edge { step = -(edge - (p.y - visible.minY)) / 4 }
+            if p.y > visible.maxY - edge { step = (edge - (visible.maxY - p.y)) / 4 }
+        }
+        guard step != 0 else { return }
+        let inset = collectionView.adjustedContentInset
+        var offset = collectionView.contentOffset
+        if horizontal {
+            offset.x = min(max(-inset.left, offset.x + step), max(-inset.left, collectionView.contentSize.width + inset.right - visible.width))
+        } else {
+            offset.y = min(max(-inset.top, offset.y + step), max(-inset.top, collectionView.contentSize.height + inset.bottom - visible.height))
+        }
+        guard offset != collectionView.contentOffset else { return }
+        let moved = CGPoint(x: offset.x - collectionView.contentOffset.x, y: offset.y - collectionView.contentOffset.y)
+        collectionView.contentOffset = offset
+        reorderDrag?.location = CGPoint(x: p.x + moved.x, y: p.y + moved.y)
+        collectionView.updateInteractiveMovementTargetPosition(reorderDrag!.location)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, canMoveItemAt indexPath: IndexPath) -> Bool {
+        viewModel?.reorderEnabled == true
+    }
+
+    func collectionView(_ collectionView: UICollectionView, moveItemAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
+        guard sourceIndexPath.section == destinationIndexPath.section,
+              sections.indices.contains(sourceIndexPath.section) else { return }
+        // UIKit has moved the cell: the sections follow before anything reloads.
+        let s = sourceIndexPath.section
+        var items = sections[s].items
+        guard items.indices.contains(sourceIndexPath.item), items.indices.contains(destinationIndexPath.item) else { return }
+        let moved = items.remove(at: sourceIndexPath.item)
+        items.insert(moved, at: destinationIndexPath.item)
+        sections[s] = CCollectionViewModel.Section(key: sections[s].key, items: items, definition: sections[s].definition)
+        // With `changes`, view models are keyed by item identity: the identities move too.
+        if identities.indices.contains(s), identities[s].indices.contains(sourceIndexPath.item), identities[s].indices.contains(destinationIndexPath.item) {
+            let id = identities[s].remove(at: sourceIndexPath.item)
+            identities[s].insert(id, at: destinationIndexPath.item)
+        }
+        let (from, to) = (sourceIndexPath.item, destinationIndexPath.item)
+        DispatchQueue.main.async { [weak self] in
+            self?.viewModel?.commitReorder(from: from, to: to)
+            // Item view models are cached by index: the moved cells still hold
+            // their old places' models. Bind every cell to its place again.
+            DispatchQueue.main.async { UIView.performWithoutAnimation { self?.collectionView.reloadData() } }
+        }
+    }
+
+    /// Items stay in their section; each new place gives a light tap.
+    func collectionView(_ collectionView: UICollectionView, targetIndexPathForMoveOfItemFromOriginalIndexPath originalIndexPath: IndexPath,
+                        atCurrentIndexPath currentIndexPath: IndexPath, toProposedIndexPath proposedIndexPath: IndexPath) -> IndexPath {
+        let target = proposedIndexPath.section == originalIndexPath.section ? proposedIndexPath : currentIndexPath
+        if reorderDrag != nil, target != reorderDrag?.at {
+            reorderDrag?.at = target
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        return target
+    }
 }

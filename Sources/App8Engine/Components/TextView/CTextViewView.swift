@@ -158,9 +158,18 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
             textView.autocorrectionType = autocorrect ? .yes : .no
         }
 
-        textView.isEditable = properties.isEnabled ?? true
+        // isEnabled false on the focused view keeps the focus and refuses changes.
+        let enabled = properties.isEnabled.flatMap { viewModel?.resolvePropertyToBool($0.raw) } ?? true
+        editsRefused = !enabled
+        viewModel?.followDisabledState(enabled: enabled, focused: textView.isFirstResponder)
+        if enabled || !textView.isFirstResponder {
+            textView.isEditable = enabled
+        }
         textView.isScrollEnabled = properties.scrollEnabled ?? true
     }
+
+    /// `isEnabled` is false: no change is taken (also while focused).
+    private var editsRefused = false
 
     // MARK: - Placeholder
 
@@ -188,13 +197,18 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
 
     func textViewDidBeginEditing(_ textView: UITextView) {
         viewModel?.fireTrigger(.focus)
+        viewModel?.executeAction(for: .onFocus)
         if let id = focusableId {
             viewModel?.service.context.focusManager.didFocus(id: id)
         }
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
+        viewModel?.flushBoundText()
+        if editsRefused { textView.isEditable = false }
+        if editsRefused { viewModel?.followDisabledState(enabled: false, focused: false) }
         viewModel?.fireTrigger(.blur)
+        viewModel?.executeAction(for: .onBlur)
         if viewModel?.service.context.focusManager.currentFocusId == focusableId {
             viewModel?.service.context.focusManager.didFocus(id: nil)
         }
@@ -202,6 +216,7 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
 
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
         guard let viewModel = viewModel else { return true }
+        if editsRefused { return false }
         let currentText = textView.text ?? ""
         return viewModel.isCharacterAllowed(text, in: range, currentText: currentText)
     }
