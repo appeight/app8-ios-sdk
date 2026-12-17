@@ -700,6 +700,8 @@ final class CCollectionViewModel: CBaseViewModel<CollectionContent> {
             dict["$index"] = item.index
             itemValue = dict
         }
+        // The same item again (an equal list sent on): the cell keeps what it shows.
+        if ValueEquality.equal(viewModel.variableStore.getValue(name: "item"), itemValue) { return }
         try? viewModel.variableStore.setValue(name: "item", value: itemValue)
     }
 

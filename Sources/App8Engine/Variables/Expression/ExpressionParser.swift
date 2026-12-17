@@ -58,7 +58,28 @@ struct Token {
 public final class ExpressionParser: Sendable {
     public init() {}
 
+    /// Parsed expressions by text: a component or computed variable resolves the same
+    /// text again on every change, and parsing costs more than evaluating.
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var cache: [String: ExpressionNode] = [:]
+    /// Texts parsed so far, not served from the cache (tests count work with it).
+    nonisolated(unsafe) static var parsed = 0
+
     public func parse(_ expression: String) throws -> ExpressionNode {
+        Self.cacheLock.lock()
+        let hit = Self.cache[expression]
+        Self.cacheLock.unlock()
+        if let hit { return hit }
+        let node = try parseUncached(expression)
+        Self.cacheLock.lock()
+        if Self.cache.count >= 4096 { Self.cache.removeAll(keepingCapacity: true) }
+        Self.cache[expression] = node
+        Self.parsed += 1
+        Self.cacheLock.unlock()
+        return node
+    }
+
+    private func parseUncached(_ expression: String) throws -> ExpressionNode {
         let trimmed = expression.trimmingCharacters(in: .whitespaces)
 
         // If the string contains {{ it's either a single expression or an interpolated string.

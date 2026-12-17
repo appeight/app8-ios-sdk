@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import UIKit
 import Combine
 
 /// Main variable storage implementation with dependency tracking
@@ -133,10 +134,41 @@ public final class VariableStore: VariableStoreProtocol {
     /// Clock tick: recompute everything that reads `now()` / `today()` and
     /// tell subscribers (child scopes forward it). Sent when a screen appears
     /// and on `timer` ticks; there is no continuous clock.
-    func pulseClock() {
-        let name = DependencyExtractor.clockDependency
-        try? updateDependentVariables(changedVariable: name)
-        anyVariableChangedSubject.send(name)
+    func pulseClock(at date: Date = Date()) {
+        // Readers of the time follow every pulse; readers of the day only a new day
+        // (or time zone, or locale). Nothing is sent for a clock nobody has read.
+        observeDayChanges()
+        if ClockReads.time {
+            let name = DependencyExtractor.clockDependency
+            try? updateDependentVariables(changedVariable: name)
+            anyVariableChangedSubject.send(name)
+        }
+        let day = ClockReads.dayKey(date)
+        if day != lastDayKey {
+            lastDayKey = day
+            if ClockReads.day {
+                let name = DependencyExtractor.dayDependency
+                try? updateDependentVariables(changedVariable: name)
+                anyVariableChangedSubject.send(name)
+            }
+        }
+    }
+
+    /// The day the values that read it were last computed for.
+    private var lastDayKey = ClockReads.dayKey()
+    /// A screen left open over midnight, or a new time zone: the app coming back to the
+    /// front or the system's day change pulse the clock too.
+    nonisolated(unsafe) private var clockObservers: [NSObjectProtocol] = []
+
+    deinit { clockObservers.forEach { NotificationCenter.default.removeObserver($0) } }
+
+    private func observeDayChanges() {
+        guard clockObservers.isEmpty else { return }
+        for name in [UIApplication.didBecomeActiveNotification, UIApplication.significantTimeChangeNotification, NSLocale.currentLocaleDidChangeNotification] {
+            clockObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.pulseClock() }
+            })
+        }
     }
 
     public func setExternalValue(name: String, value: Any) {
