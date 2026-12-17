@@ -320,6 +320,7 @@ extension DSL.Model {
 
             // Haptic feedback
             case haptic                   // Trigger haptic feedback
+            case requestReview            // Ask the system for its review prompt (it decides whether it shows)
 
             // URL
             case openURL                  // Open a URL in Safari/system handler

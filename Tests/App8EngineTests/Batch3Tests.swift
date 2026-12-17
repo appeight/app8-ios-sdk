@@ -371,4 +371,14 @@ final class Batch3Tests: XCTestCase {
         h.drain(0.6)
         XCTAssertEqual(cv.contentOffset.y, 12 * 20 - 12.5, accuracy: 0.5)
     }
+
+    // MARK: - requestReview (actions.md, "Request review")
+
+    func testRequestReviewDecodesAndRunsWithoutAResult() throws {
+        let action = try JSONDecoder().decode(DSL.Model.Action.self, from: Data(#"{ "type": "requestReview" }"#.utf8))
+        XCTAssertEqual(action.type, .requestReview)
+        try run(#"{ "type": "requestReview" }"#)
+        try run(#"{ "type": "updateVariable", "variableName": "count", "value": 8 }"#)
+        XCTAssertEqual((value("count") as? NSNumber)?.intValue, 8, "the actions after it run")
+    }
 }

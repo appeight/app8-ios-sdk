@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import SafariServices
 import UIKit
+import StoreKit
 
 /// Abstract protocol for component view models - enables ViewModel reuse in collections
 @MainActor
@@ -1331,6 +1332,13 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
 
         case .dismissKeyboard:
             service.context.focusManager.dismissKeyboard()
+
+        case .requestReview:
+            // actions.md, "Request review": the system decides whether the prompt shows (it may show nothing).
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            if let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first {
+                AppStore.requestReview(in: scene)
+            }
 
         case .showAlert:
             let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
