@@ -137,7 +137,11 @@ enum CommonComponentProps {
         func update() {
             guard let viewModel else { return }
             for (expression, constraint) in axes {
-                guard let size = viewModel.resolvePropertyToFloat(expression), size >= 0 else { continue }
+                // A negative or null length is no length: the content decides (0.7.27).
+                guard let size = viewModel.resolvePropertyToFloat(expression), size >= 0 else {
+                    if constraint.isActive { constraint.isActive = false }
+                    continue
+                }
                 if constraint.constant != size { constraint.constant = size }
                 if !constraint.isActive { constraint.isActive = true }
             }

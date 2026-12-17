@@ -22,6 +22,10 @@ final class ModalViewController: UIViewController {
     /// A native sheet with a `"content"` detent: measures the top screen.
     var contentDetent: SheetContentDetent?
 
+    /// `appBackground: false` on the presentation: no copy of the app background
+    /// behind the modal's screens (the system's sheet material shows). Set before the view loads.
+    var drawsAppBackground = true
+
     /// Owns delegate duties for the modal's own navigation stack (intra-modal
     /// custom push/pop transitions + context notifications).
     private let navTransitionCoordinator = App8NavTransitionCoordinator()
@@ -73,8 +77,10 @@ final class ModalViewController: UIViewController {
         super.viewDidLoad()
         // Opaque background prevents the previous view showing through during fullScreen transitions.
         // An app background takes its place: a full-screen modal covers the root's copy.
-        view.backgroundColor = context.appBackground == nil ? .black : .clear
-        AppBackgroundView.install(in: view, context: context)
+        // Without it (`appBackground: false`) a system sheet stays clear, so its own material shows.
+        let systemSheet = modalPresentationStyle == .pageSheet || modalPresentationStyle == .formSheet
+        view.backgroundColor = !drawsAppBackground ? (systemSheet ? .clear : .black) : context.appBackground == nil ? .black : .clear
+        if drawsAppBackground { AppBackgroundView.install(in: view, context: context) }
         setupNavigationController()
         subscribeToNavigationRequests()
     }

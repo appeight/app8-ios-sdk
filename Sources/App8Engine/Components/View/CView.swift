@@ -471,35 +471,47 @@ class CView: App8BaseView<DSL.Model.Component.View.C>, CViewProtocol, StreamingU
     private func updateDynamicDimensions(fromLayout: Bool = false) {
         guard let viewModel = viewModel else { return }
 
-        if let widthExpr = dynamicWidthExpression, !(fromLayout && widthExprSelfReferential),
-           let width = viewModel.resolvePropertyToFloat(widthExpr) {
-            if lastDynamicWidth != width {
+        // A negative or null length (layout.md, "Expression Dimensions") is no
+        // length: the constraint goes and the content decides (0.7.27).
+        if let widthExpr = dynamicWidthExpression, !(fromLayout && widthExprSelfReferential) {
+            let width = viewModel.resolvePropertyToFloat(widthExpr).flatMap { $0 >= 0 ? $0 : nil }
+            if lastDynamicWidth != width || (width == nil) == (widthConstraint?.isActive ?? false) {
                 lastDynamicWidth = width
                 updateWidthConstraint(width)
             }
         }
 
-        if let heightExpr = dynamicHeightExpression, !(fromLayout && heightExprSelfReferential),
-           let height = viewModel.resolvePropertyToFloat(heightExpr) {
-            if lastDynamicHeight != height {
+        if let heightExpr = dynamicHeightExpression, !(fromLayout && heightExprSelfReferential) {
+            let height = viewModel.resolvePropertyToFloat(heightExpr).flatMap { $0 >= 0 ? $0 : nil }
+            if lastDynamicHeight != height || (height == nil) == (heightConstraint?.isActive ?? false) {
                 lastDynamicHeight = height
                 updateHeightConstraint(height)
             }
         }
     }
 
-    private func updateWidthConstraint(_ width: CGFloat) {
+    private func updateWidthConstraint(_ width: CGFloat?) {
+        guard let width else {
+            widthConstraint?.isActive = false
+            return
+        }
         if let existing = widthConstraint {
             existing.constant = width
+            existing.isActive = true
         } else {
             widthConstraint = widthAnchor.constraint(equalToConstant: width)
             widthConstraint?.isActive = true
         }
     }
 
-    private func updateHeightConstraint(_ height: CGFloat) {
+    private func updateHeightConstraint(_ height: CGFloat?) {
+        guard let height else {
+            heightConstraint?.isActive = false
+            return
+        }
         if let existing = heightConstraint {
             existing.constant = height
+            existing.isActive = true
         } else {
             heightConstraint = heightAnchor.constraint(equalToConstant: height)
             heightConstraint?.isActive = true

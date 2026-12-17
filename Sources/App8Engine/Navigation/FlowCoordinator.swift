@@ -249,6 +249,11 @@ final class FlowCoordinator {
         case .push(let screenId, let params):
             // When a modal is presented, the modal handles push/pop itself.
             guard currentFlowViewController?.presentedModal == nil else { return }
+            // `over: "tabs"`: on the flow's stack, over the tab bar screen.
+            if request.overTabs, let flowVC = currentFlowViewController,
+               try await flowVC.pushOverTabs(id: screenId, params: params, transition: request.transition, prepared: request.preparedScreen) {
+                return
+            }
             if let prepared = request.preparedScreen {
                 currentFlowViewController?.pushBuiltScreen(prepared, transition: request.transition)
                 return
@@ -278,6 +283,7 @@ final class FlowCoordinator {
                 style: style,
                 detents: detents,
                 grabber: grabber,
+                appBackground: request.appBackground ?? true,
                 transition: request.transition,
                 onFailure: request.onFailure
             )

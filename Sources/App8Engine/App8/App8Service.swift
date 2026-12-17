@@ -1,3 +1,4 @@
+import Combine
 import UIKit
 
 final class App8Service: A8.DataSourceHolder {
@@ -112,7 +113,18 @@ final class App8Service: A8.DataSourceHolder {
 
     /// Defines `app.json` `variables` in the app scope. Ones already defined
     /// keep their value, so an app config reload doesn't wipe live state.
+    /// App variables' `onChange` subscriptions; they run on the screen on top.
+    @MainActor private var appChangeActions: [String: AnyCancellable] = [:]
+
     @MainActor func defineAppVariables(_ definitions: [String: VariableDefinition], appId: String? = nil) {
+        defer {
+            for (name, definition) in definitions where definition.onChange?.isEmpty == false && appChangeActions[name] == nil {
+                appChangeActions[name] = VariableChangeActions.observe([name: definition], in: appVariableStore) { [weak self] actions, scope in
+                    guard let screen = self?.context.router?.coordinator?.currentFlowViewController?.topScreenViewController else { return }
+                    for action in actions { screen.routeActionRunner?(action, scope) }
+                }.first
+            }
+        }
         screenNumberNames = ScreenNumbers.names(in: definitions)
         // Computed app variables after the variables they read: defined
         // first, a computed variable failed to evaluate and was dropped.

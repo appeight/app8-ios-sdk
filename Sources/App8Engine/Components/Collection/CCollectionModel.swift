@@ -75,6 +75,11 @@ extension DSL.Model.Component.Collection {
 
         /// Items the user drags into a new order (collections.md, "Reorder"). Since 0.7.27.
         let reorder: Reorder?
+
+        /// How an on-screen keyboard is dismissed while the list scrolls (as on a scroll view). Since 0.7.27.
+        let keyboardDismissMode: DSL.Model.Component.ScrollView.Properties.KeyboardDismissMode?
+        /// `false`: touches reach the items at once, and a drag that starts on a button still scrolls. Since 0.7.27.
+        let touchDelay: Bool?
     }
 
     /// `reorder`: `enabled` (boolean or expression, default true), `handle`
@@ -110,16 +115,20 @@ extension DSL.Model.Component.Collection {
         /// Points added to the resting place `position` gives, before it is
         /// held within the list's range: a number or an expression (0.7.27).
         let offset: String?
+        /// `false`: the resting place may lie past the list's range, as
+        /// `setContentOffset` allows (0.7.27). Default true.
+        let clamp: Bool
 
-        init(id: String?, section: String? = nil, position: Position = .center, animated: Bool = true, offset: String? = nil) {
+        init(id: String?, section: String? = nil, position: Position = .center, animated: Bool = true, offset: String? = nil, clamp: Bool = true) {
             self.id = id
             self.section = section
             self.position = position
             self.animated = animated
             self.offset = offset
+            self.clamp = clamp
         }
 
-        private enum CodingKeys: String, CodingKey { case id, section, position, animated, offset }
+        private enum CodingKeys: String, CodingKey { case id, section, position, animated, offset, clamp }
 
         init(from decoder: Decoder) throws {
             guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
@@ -137,7 +146,8 @@ extension DSL.Model.Component.Collection {
             if let d = try? c.decode(Double.self, forKey: .offset) { offset = String(d) }
             else { offset = try? c.decode(String.self, forKey: .offset) }
             self.init(id: section == nil ? id : nil, section: section, position: position,
-                      animated: (try? c.decode(Bool.self, forKey: .animated)) ?? true, offset: offset)
+                      animated: (try? c.decode(Bool.self, forKey: .animated)) ?? true, offset: offset,
+                      clamp: (try? c.decode(Bool.self, forKey: .clamp)) ?? ((try? c.decode(String.self, forKey: .clamp)) != "false"))
         }
     }
 

@@ -53,6 +53,8 @@ extension DSL.Model {
         var presentation: PresentationStyle?    // How to present (push, sheet, fullScreen, etc.)
         var detents: [SheetDetent]?             // For native sheets: medium | large | <points> | "NN%"
         var grabber: Bool?                      // For native sheets: show the drag grabber (default true)
+        var appBackground: Bool?                // A modal: draw the app background behind its screens (default true)
+        var over: String?                       // A push: "tabs" pushes on the flow's stack, over the tab bar screen
         var transition: ScreenTransition?       // Custom screen transition (overrides screen/app defaults)
 
         // State
@@ -142,7 +144,7 @@ extension DSL.Model {
         // Alert
         var alertTitle: String?                    // Alert title
         var alertMessage: String?                  // Alert message
-        var alertActions: [AlertAction]?            // Alert buttons
+        var alertActions: AlertActionList?          // Alert buttons: a list, or one object read as a list of one
 
         // Haptic
         var hapticStyle: HapticStyle?              // Feedback type: light, medium, heavy, success, warning, error, selection
@@ -211,21 +213,37 @@ extension DSL.Model {
             case fullScreen // In-app SFSafariViewController presented full screen
         }
 
+        /// `alertActions`: an array, or a bare object read as an array of one (0.7.27).
+        struct AlertActionList: Decodable, Sendable {
+            let items: [AlertAction]
+            init(_ items: [AlertAction]) { self.items = items }
+            init(from decoder: any Decoder) throws {
+                if let list = try? [AlertAction](from: decoder) { items = list }
+                else { items = [try AlertAction(from: decoder)] }
+            }
+        }
+
         struct AlertAction: Decodable, Sendable {
+            /// The title: text, or an expression (with `item` / `index` in an entry from `data`).
             let title: String
             let style: AlertActionStyle?
+            /// An entry from a list (0.7.27): one button per element of the
+            /// array this expression gives, with `item` and `index` in scope.
+            let data: String?
             /// Actions to run, in order, when this alert button is tapped:
             /// `action` is one action or a list, like every other trigger.
             /// A list used to fail to decode, so a button with several
             /// actions did nothing.
             let actions: [Action]
 
-            enum CodingKeys: String, CodingKey { case title, style, action }
+            enum CodingKeys: String, CodingKey { case title, style, action, data }
 
             init(from decoder: any Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 title = try c.decode(String.self, forKey: .title)
-                style = try c.decodeIfPresent(AlertActionStyle.self, forKey: .style)
+                // An unknown style is read as default rather than dropping the alert.
+                style = (try? c.decodeIfPresent(String.self, forKey: .style)).flatMap { AlertActionStyle(rawValue: $0) }
+                data = try? c.decodeIfPresent(String.self, forKey: .data)
                 if let list = try? c.decodeIfPresent([Action].self, forKey: .action) {
                     actions = list
                 } else {

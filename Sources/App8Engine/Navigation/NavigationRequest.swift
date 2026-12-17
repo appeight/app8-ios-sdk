@@ -58,6 +58,14 @@ public struct NavigationRequest {
     /// under it goes when it is one of these.
     var replacing: Set<String>?
 
+    /// A modal's `appBackground` (navigation.md): false leaves the app background out
+    /// behind its screens, so the system's sheet material shows.
+    var appBackground: Bool?
+
+    /// A push with `over: "tabs"` (navigation.md, Push above the tab bar): on
+    /// the flow's stack, over the tab bar screen, not on the selected tab's.
+    var overTabs = false
+
     /// A modal that cannot open (an anchored popup whose anchor is not on
     /// screen) calls this instead: the action's `onFailure`.
     var onFailure: (@MainActor () -> Void)?
