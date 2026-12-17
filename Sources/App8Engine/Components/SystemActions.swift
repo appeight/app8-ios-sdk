@@ -126,8 +126,9 @@ extension CBaseViewModel {
     func resultHandler(_ action: DSL.Model.Action, context: VariableContext?, store: VariableStoreProtocol?) -> (@MainActor (Any?) -> Void)? {
         guard let actions = action.onResult?.actions, !actions.isEmpty else { return nil }
         let base = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
+        let alive = serviceLiveness()
         return { [weak self] value in
-            guard let self else { return }
+            guard let self, alive() else { return }
             let ctx = base.overlaying("result", value: value ?? NSNull())
             for child in actions { self.executeAction(child, context: ctx, store: store) }
         }

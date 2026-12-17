@@ -127,7 +127,9 @@ extension CBaseViewModel {
         let onError = action.onError?.actions ?? []
         let checkOnly = action.check.map { resolveActionValue($0.value, context: context) }.flatMap { $0 as? Bool } ?? false
         let source = ClipboardRead.source
+        let alive = serviceLiveness()
         let fail = { [weak self] (code: String, message: String) in
+            guard alive() else { return }
             self?.runClipboardCallbacks(onError, context: context.overlaying("error", value: ["code": code, "message": message]), store: store)
         }
         let hasText = source.hasStrings, hasURL = source.hasURLs, hasImage = source.hasImages
@@ -138,6 +140,7 @@ extension CBaseViewModel {
         if checkOnly {
             // detectPatterns: no paste prompt; the values themselves stay unread.
             source.probablyWebURL { [weak self] looksLikeLink in
+                guard alive() else { return }
                 let kinds: [String: Any] = ["hasText": hasText, "hasUrl": hasURL || looksLikeLink, "hasImage": hasImage]
                 self?.runClipboardCallbacks(onSuccess, context: context.overlaying("clipboard", value: kinds), store: store)
             }
@@ -145,6 +148,7 @@ extension CBaseViewModel {
         }
         // After the rest of the list, as a request: iOS may show its paste prompt now.
         DispatchQueue.main.async { [weak self] in
+            guard alive() else { return }
             let read = source.read()
             guard read.text != nil || read.url != nil || read.image != nil else {
                 // Kinds were there but nothing came back: the person said no to the prompt.
@@ -158,6 +162,7 @@ extension CBaseViewModel {
                 return
             }
             self?.storePicture(image, source: "clipboard") { [weak self] photo in
+                guard alive() else { return }
                 let ref: Any = photo?["ref"] ?? NSNull()
                 self?.runClipboardCallbacks(onSuccess, context: context.overlaying("clipboard", value: ["text": text, "url": url, "image": ref]), store: store)
             }
@@ -177,7 +182,10 @@ extension CBaseViewModel {
         )
         let appStore = service.appVariableStore
         let logger = service.context.logger
+        let appId = service.context.persistenceId
+        let alive = serviceLiveness()
         let fail = { [weak self] (failure: ImageImport.Failure) in
+            guard alive() else { return }
             self?.runClipboardCallbacks(onError, context: context.overlaying("error", value: ["code": failure.rawValue, "message": failure.message]), store: store)
         }
         guard let url = ImageImport.address(action.url.map { resolveActionValue($0, context: context) }) else {
@@ -189,12 +197,13 @@ extension CBaseViewModel {
             case .failure(let failure):
                 fail(failure)
             case .success(let data):
-                let stored = await Self.encodeAndStore(data: data, options: options, appId: self?.service.context.persistenceId ?? "")
+                let stored = await Self.encodeAndStore(data: data, options: options, appId: appId)
                 guard let stored else {
                     fail(.notAnImage)
                     return
                 }
-                guard let self else {
+                // The screen's service may be gone by now (its screen closed): only the app store is safe then.
+                guard let self, alive() else {
                     if let resultVariable, appStore.hasVariable(name: resultVariable) { try? appStore.setValue(name: resultVariable, value: stored["ref"] ?? "") }
                     return
                 }

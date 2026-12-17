@@ -361,7 +361,7 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
     override func removeFromSuperview() {
         viewModel?.cancelEventTriggers()
         if let id = focusableId {
-            viewModel?.service.context.focusManager.unregister(id: id)
+            viewModel?.service.context.focusManager.unregister(id: id, view: self)
         }
         cancellables.removeAll()
         super.removeFromSuperview()

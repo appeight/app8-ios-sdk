@@ -93,6 +93,14 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
     let component: Component
     unowned let service: ComponentService
 
+    /// Whether `service` is still there, for work that runs after an async hop:
+    /// `service` is unowned, and a screen's service can go before a view
+    /// holding this view model does. Read it before the hop, call it after.
+    func serviceLiveness() -> () -> Bool {
+        weak var held: ComponentService? = service
+        return { held != nil }
+    }
+
     /// Full hierarchical path for this component (e.g., "parent.child.grandchild")
     /// Used for scoped childStates resolution in template instances
     let componentPath: String

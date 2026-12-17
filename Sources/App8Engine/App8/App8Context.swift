@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import Combine
 
 /// Per-instance container for engine services. Owned by the `App8.Instance` impl and
 /// threaded through internal types via init parameters.
@@ -10,6 +11,10 @@ final class App8Context {
     let layoutMode: App8LayoutMode
     let focusManager: FocusManager
     let keyboardService: KeyboardHeightServiceProtocol
+    /// A keyboard change once the app's layout has followed it: App8Service
+    /// has written `system.keyboard.height` and the live constants that read
+    /// it are applied (scroll-view.md, "A layout that moves with the keyboard").
+    let keyboardSettled = PassthroughSubject<KeyboardHeightAnimationModel, Never>()
     let translationStore: TranslationStore
 
     /// In-process bus for host-facing action events (`.emit` actions).

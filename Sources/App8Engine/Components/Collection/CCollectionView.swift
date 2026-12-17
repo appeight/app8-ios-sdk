@@ -104,6 +104,8 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     private var restoreTokenCounter = 0
     /// Reorder (collections.md, "Reorder"): the drag in progress.
     fileprivate var reorderDrag: ReorderDrag?
+    /// collections.md, "The keyboard".
+    fileprivate var keyboardFollower: KeyboardFollower?
     fileprivate var reorderGestures: [UILongPressGestureRecognizer] = []
 
     // MARK: - Setup
@@ -147,6 +149,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
 
         bindSections()
         installReorderGestures()
+        followKeyboard(viewModel)
         bindCurrentPageVariable()
         bindScrollToItem()
         bindEmptyState()
@@ -355,7 +358,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         // Left/right/bottom are applied to section.contentInsets in layout creation
         // TODO: proper support of contentInsets
         if let insets = viewModel?.component.properties.layout?.contentInsets {
-            collectionView.contentInset = UIEdgeInsets(top: insets.top ?? 0, left: 0, bottom: insets.bottom ?? 0, right: 0)
+            collectionView.contentInset = UIEdgeInsets(top: insets.top ?? 0, left: 0, bottom: (insets.bottom ?? 0) + collectionView.keyboardRoom, right: 0)
         }
     }
 
@@ -2788,6 +2791,17 @@ extension CCollectionView: NestedScrollStateRestorable {
 final class App8CollectionView: UICollectionView {
     var refusesVerticalPans = false
 
+    /// The part of the list the keyboard covers while a field in it has the
+    /// focus (collections.md, "The keyboard"): added to the bottom inset.
+    var keyboardRoom: CGFloat = 0 {
+        didSet {
+            let delta = keyboardRoom - oldValue
+            guard abs(delta) > 0.01 else { return }
+            contentInset.bottom += delta
+            verticalScrollIndicatorInsets.bottom += delta
+        }
+    }
+
     // MARK: Touches that stop a moving parent
 
     /// The current touch began while an enclosing scroll view was still
@@ -2901,6 +2915,25 @@ final class App8CollectionView: UICollectionView {
     static let edgeWidth: CGFloat = BackSwipeEdge.width
 }
 
+
+// MARK: - The keyboard (collections.md, "The keyboard")
+
+extension CCollectionView {
+    /// A vertical list that scrolls itself takes a focused field in its cells
+    /// or headers above the keyboard, as a scroll view does. One sized to its
+    /// content in a scroll view leaves it to that scroll view.
+    fileprivate func followKeyboard(_ viewModel: CCollectionViewModel) {
+        guard keyboardFollower == nil else { return }
+        keyboardFollower = KeyboardFollower(
+            scrollView: collectionView, content: collectionView, context: viewModel.service.context,
+            isActive: { [weak self] in
+                guard let self, let props = self.viewModel?.component.properties else { return false }
+                return props.layout?.type != .horizontal && self.collectionView.isScrollEnabled && !self.isSelfSizing
+            },
+            room: { [weak self] in self?.collectionView.keyboardRoom ?? 0 },
+            setRoom: { [weak self] in self?.collectionView.keyboardRoom = $0 })
+    }
+}
 
 // MARK: - Reorder (collections.md, "Reorder")
 
@@ -3077,3 +3110,6 @@ extension CCollectionView: UIGestureRecognizerDelegate {
         return target
     }
 }
+        let alive = viewModel?.serviceLiveness()
+            // The screen's service may be gone one turn later.
+            guard alive?() == true else { return }
