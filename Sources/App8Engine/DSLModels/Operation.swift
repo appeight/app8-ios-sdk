@@ -34,6 +34,27 @@ public struct VariableQuery: Codable, Sendable {
     public let operation: String
     public let params: [String: AnyCodableValue]?
     public let load: String?
+    /// Run after the variable holds an answer (operations.md, "Query callbacks"). Not encoded.
+    let onSuccess: DSL.Model.ActionList?
+    let onError: DSL.Model.ActionList?
 
     var isManual: Bool { load == "manual" }
+
+    private enum CodingKeys: String, CodingKey { case operation, params, load, onSuccess, onError }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        operation = try c.decode(String.self, forKey: .operation)
+        params = try c.decodeIfPresent([String: AnyCodableValue].self, forKey: .params)
+        load = try c.decodeIfPresent(String.self, forKey: .load)
+        onSuccess = try c.decodeIfPresent(DSL.Model.ActionList.self, forKey: .onSuccess)
+        onError = try c.decodeIfPresent(DSL.Model.ActionList.self, forKey: .onError)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(operation, forKey: .operation)
+        try c.encodeIfPresent(params, forKey: .params)
+        try c.encodeIfPresent(load, forKey: .load)
+    }
 }

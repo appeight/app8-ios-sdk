@@ -68,6 +68,13 @@ final class Query {
     /// Ended with the session: loads again when the next one opens.
     private var waitingForSession = false
     private let finished = PassthroughSubject<Void, Never>()
+    /// Runs the query's `onSuccess` / `onError` with the given names in scope; set by the
+    /// view model that owns the scope (operations.md, "Query callbacks").
+    var runCallbacks: ((_ actions: [DSL.Model.Action], _ names: [String: Any]) -> Void)?
+    var log: ((String) -> Void)?
+    private var answered = false
+    /// True while this query's own callbacks run: a reload or loadMore from there is refused.
+    private var inCallbacks = false
     /// Fires when a first-page load or refresh ends, for the refresh control.
     var didFinishLoading: AnyPublisher<Void, Never> { finished.eraseToAnyPublisher() }
 
@@ -90,7 +97,7 @@ final class Query {
                 .filter { $0.isEmpty || (reads?.contains($0) ?? true) }
                 .sink { [weak self] _ in self?.paramsMayHaveChanged() }
         }
-        load(keepingData: false)
+        load(keepingData: false, reason: "load")
     }
 
     private var current: [String: Any] { store?.getValue(name: name) as? [String: Any] ?? QueryValue.idle }
@@ -115,7 +122,7 @@ final class Query {
         let now = resolveParams()
         guard !(now as NSDictionary).isEqual(to: params) else { return }
         params = now
-        load(keepingData: false)
+        load(keepingData: false, reason: "params")
     }
 
     private func sessionEnded() {
@@ -136,17 +143,39 @@ final class Query {
         guard waitingForSession, App8Session.isOpen, store != nil else { return }
         waitingForSession = false
         params = resolveParams()
-        load(keepingData: false)
+        load(keepingData: false, reason: "load")
     }
 
     func reload() {
+        guard !refusedFromCallbacks("reloadQuery") else { return }
         params = resolveParams()
-        load(keepingData: true)
+        load(keepingData: true, reason: "refresh")
     }
 
-    private func load(keepingData: Bool) {
+    /// operations.md, "Query callbacks": an action that loads this query again from its own
+    /// callbacks would loop; it is refused with a log line.
+    private func refusedFromCallbacks(_ what: String) -> Bool {
+        guard inCallbacks else { return false }
+        log?("\(what) on '\(name)' from its own onSuccess / onError is refused: it would load in a loop")
+        return true
+    }
+
+    /// Runs `onSuccess` or `onError` once the variable holds the answer.
+    private func answer(ok: Bool, reason: String, result: Any, response: OperationRunner.Answer?) {
+        let first = !answered
+        answered = true
+        guard let actions = (ok ? definition.onSuccess : definition.onError)?.actions, !actions.isEmpty,
+              let runCallbacks, store != nil else { return }
+        var names: [String: Any] = ["result": result, "isFirst": first, "reason": reason]
+        if let response { names["response"] = response.response.dictionary }
+        inCallbacks = true
+        defer { inCallbacks = false }
+        runCallbacks(actions, names)
+    }
+
+    private func load(keepingData: Bool, reason: String) {
         waitingForSession = false
-        if runner.isLive(definition.operation) { return subscribe(keepingData: keepingData) }
+        if runner.isLive(definition.operation) { return subscribe(keepingData: keepingData, reason: reason) }
         generation += 1
         let mine = generation
         loadingMore = false
@@ -171,13 +200,14 @@ final class Query {
             } else {
                 self.write(QueryValue.make(status: "failed", error: Self.error(answer)))
             }
+            self.answer(ok: answer.response.isSuccess, reason: reason, result: answer.result, response: answer)
             self.finished.send()
         }
     }
 
     /// A live operation (operations.md, "Live sources"): every value replaces `data`. The
     /// subscription before is cancelled; it also ends with the store and the session.
-    private func subscribe(keepingData: Bool) {
+    private func subscribe(keepingData: Bool, reason: String) {
         generation += 1
         let mine = generation
         let hasData = keepingData && !(current["data"] is NSNull) && current["data"] != nil
@@ -192,6 +222,7 @@ final class Query {
             } else {
                 try? self.store?.setValue(name: self.name, value: QueryValue.make(status: "failed", error: Self.error(answer)))
             }
+            self.answer(ok: answer.response.isSuccess, reason: reason, result: answer.result, response: answer)
             self.finished.send()
         }
         if let task, let store { LiveSubscriptionEnd.tie(task, to: store, name: name) }
@@ -200,6 +231,7 @@ final class Query {
     /// False when there is nothing to load now.
     @discardableResult
     func loadMore() -> Bool {
+        guard !refusedFromCallbacks("loadMore") else { return false }
         let now = current
         guard !runner.isLive(definition.operation), let cursor = next, !loadingMore, now["status"] as? String == "loaded", now["isRefreshing"] as? Bool != true else { return false }
         loadingMore = true
@@ -209,7 +241,10 @@ final class Query {
             let answer = await runner.run(definition.operation, params: params, page: .init(cursor: cursor, index: pageIndex + 1))
             guard let self, self.generation == mine, App8Session.generation == session else { return }
             self.loadingMore = false
-            guard answer.response.isSuccess else { return self.update(["isLoadingMore": false, "error": Self.error(answer)]) }
+            guard answer.response.isSuccess else {
+                self.update(["isLoadingMore": false, "error": Self.error(answer)])
+                return self.answer(ok: false, reason: "page", result: answer.result, response: answer)
+            }
             self.next = answer.next; self.pageIndex += 1
             let shown = self.current["data"] as? [Any] ?? []
             let added = self.unique(answer.result, after: shown) as? [Any] ?? []
@@ -219,6 +254,7 @@ final class Query {
                 fields["pages"] = pages + [QueryValue.page(added, index: self.pageIndex, isLast: answer.next == nil)]
             }
             self.update(fields)
+            self.answer(ok: true, reason: "page", result: answer.result, response: answer)
         }
         return true
     }
@@ -265,9 +301,16 @@ final class QueryRegistry {
 
     init(runner: OperationRunner) { self.runner = runner }
 
-    func start(name: String, definition: VariableQuery, store: any VariableStoreProtocol) {
+    @discardableResult
+    func start(name: String, definition: VariableQuery, store: any VariableStoreProtocol,
+               runCallbacks: ((_ actions: [DSL.Model.Action], _ names: [String: Any]) -> Void)? = nil,
+               log: ((String) -> Void)? = nil) -> Query {
         queries.removeAll { $0.store == nil || ($0.store === store && $0.name == name) }
-        queries.append(Query(name: name, definition: definition, store: store, runner: runner))
+        let query = Query(name: name, definition: definition, store: store, runner: runner)
+        query.runCallbacks = runCallbacks
+        query.log = log
+        queries.append(query)
+        return query
     }
 
     func find(_ name: String, from store: any VariableStoreProtocol) -> Query? {
