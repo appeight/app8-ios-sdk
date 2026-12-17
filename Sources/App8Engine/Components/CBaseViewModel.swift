@@ -893,6 +893,23 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         stateManager.currentStateNameValue
     }
 
+    /// The state a text input had before its `disabled` state (text-field.md, Disabled look).
+    private var stateBeforeDisabled: String??
+
+    /// A text field or text view whose `isEnabled` is false shows its state
+    /// named `disabled`, when it has one; a focused one takes it once it loses
+    /// the focus. Enabled again, it goes back to the state it had.
+    func followDisabledState(enabled: Bool, focused: Bool) {
+        guard component.states?["disabled"] != nil else { return }
+        if !enabled, !focused, currentStateName != "disabled" {
+            stateBeforeDisabled = .some(currentStateName)
+            setState("disabled", animated: true)
+        } else if enabled, currentStateName == "disabled", let before = stateBeforeDisabled {
+            stateBeforeDisabled = nil
+            setState(before ?? component.defaultStateName.flatMap { $0.contains("{{") ? resolvePropertyToString($0) : $0 }, animated: true)
+        }
+    }
+
     // MARK: - Trigger API
 
     /// Fire a trigger - looks up state name in component.triggers

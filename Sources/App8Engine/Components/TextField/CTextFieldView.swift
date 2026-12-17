@@ -161,6 +161,7 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
         // keyboard and refuses changes; UITextField would resign it.
         let enabled = properties.isEnabled.flatMap { viewModel?.resolvePropertyToBool($0.raw) } ?? true
         editsRefused = !enabled
+        viewModel?.followDisabledState(enabled: enabled, focused: textField.isFirstResponder)
         if enabled || !textField.isFirstResponder {
             textField.isEnabled = enabled
         }
@@ -202,6 +203,7 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
 
     func textFieldDidBeginEditing(_ textField: UITextField) {
         viewModel?.fireTrigger(.focus)
+        viewModel?.executeAction(for: .onFocus)
         if let id = focusableId {
             viewModel?.service.context.focusManager.didFocus(id: id)
         }
@@ -210,7 +212,9 @@ class CTextFieldView: App8BaseView<DSL.Model.Component.TextField.C>, CViewProtoc
     func textFieldDidEndEditing(_ textField: UITextField) {
         viewModel?.flushBoundText()
         if editsRefused { textField.isEnabled = false }
+        if editsRefused { viewModel?.followDisabledState(enabled: false, focused: false) }
         viewModel?.fireTrigger(.blur)
+        viewModel?.executeAction(for: .onBlur)
         if viewModel?.service.context.focusManager.currentFocusId == focusableId {
             viewModel?.service.context.focusManager.didFocus(id: nil)
         }

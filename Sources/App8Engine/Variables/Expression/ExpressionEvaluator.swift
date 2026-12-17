@@ -35,8 +35,9 @@ public final class ExpressionEvaluator {
     public init() {}
 
     /// `system.region`: the device's region (ISO 3166 code, "GB"), "" when it has none.
-    static func systemValues(locale: Locale = .current) -> [String: Any] {
-        ["region": locale.region?.identifier ?? ""]
+    static func systemValues(locale: Locale = .current, keyboardHeight: Double = 0) -> [String: Any] {
+        ["region": locale.region?.identifier ?? "",
+         "keyboard": ["isVisible": keyboardHeight > 0, "height": keyboardHeight]]
     }
 
     /// Two letters A–Z (a region code: "GB"; "UN" numeric codes are not flags).

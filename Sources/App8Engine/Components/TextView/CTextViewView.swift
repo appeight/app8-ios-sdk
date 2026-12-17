@@ -161,6 +161,7 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
         // isEnabled false on the focused view keeps the focus and refuses changes.
         let enabled = properties.isEnabled.flatMap { viewModel?.resolvePropertyToBool($0.raw) } ?? true
         editsRefused = !enabled
+        viewModel?.followDisabledState(enabled: enabled, focused: textView.isFirstResponder)
         if enabled || !textView.isFirstResponder {
             textView.isEditable = enabled
         }
@@ -196,6 +197,7 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
 
     func textViewDidBeginEditing(_ textView: UITextView) {
         viewModel?.fireTrigger(.focus)
+        viewModel?.executeAction(for: .onFocus)
         if let id = focusableId {
             viewModel?.service.context.focusManager.didFocus(id: id)
         }
@@ -204,7 +206,9 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
     func textViewDidEndEditing(_ textView: UITextView) {
         viewModel?.flushBoundText()
         if editsRefused { textView.isEditable = false }
+        if editsRefused { viewModel?.followDisabledState(enabled: false, focused: false) }
         viewModel?.fireTrigger(.blur)
+        viewModel?.executeAction(for: .onBlur)
         if viewModel?.service.context.focusManager.currentFocusId == focusableId {
             viewModel?.service.context.focusManager.didFocus(id: nil)
         }

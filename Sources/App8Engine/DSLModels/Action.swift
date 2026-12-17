@@ -6,6 +6,8 @@ extension DSL.Model {
         // TextField triggers
         case onTextChange
         case onSubmit           // Return on a text field (before its `tap` actions)
+        case onFocus            // a text field or text view gains the focus (0.7.27)
+        case onBlur             // … and loses it
         // Collection triggers
         case onItemTap
         case onRefresh

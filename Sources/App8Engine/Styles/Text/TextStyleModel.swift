@@ -57,6 +57,30 @@ extension DSL.Model.Style {
         struct LineHeight: Decodable {
             let type: `Type`
             let value: CGFloat
+            /// Where a `fixed` line's leading goes (styles.md, Leading, 0.7.27):
+            /// `split` (default) half above and half below the glyphs, `above`
+            /// all of it above them, as UIKit draws a fixed line height.
+            var leading: Leading? = nil
+
+            enum Leading: String, SafeEnumCodable, Sendable {
+                case split, above
+                static var unknownCase: Self { .split }
+            }
+
+            private enum CodingKeys: String, CodingKey { case type, value, leading }
+
+            init(type: `Type`, value: CGFloat, leading: Leading? = nil) {
+                self.type = type
+                self.value = value
+                self.leading = leading
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                type = try c.decode(`Type`.self, forKey: .type)
+                value = try c.decode(CGFloat.self, forKey: .value)
+                leading = (try? c.decodeIfPresent(Leading.self, forKey: .leading)) ?? nil
+            }
 
             enum `Type`: String, Decodable {
                 case auto
