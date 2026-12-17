@@ -893,6 +893,23 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         stateManager.currentStateNameValue
     }
 
+    /// The state a text input had before its `disabled` state (text-field.md, Disabled look).
+    private var stateBeforeDisabled: String??
+
+    /// A text field or text view whose `isEnabled` is false shows its state
+    /// named `disabled`, when it has one; a focused one takes it once it loses
+    /// the focus. Enabled again, it goes back to the state it had.
+    func followDisabledState(enabled: Bool, focused: Bool) {
+        guard component.states?["disabled"] != nil else { return }
+        if !enabled, !focused, currentStateName != "disabled" {
+            stateBeforeDisabled = .some(currentStateName)
+            setState("disabled", animated: true)
+        } else if enabled, currentStateName == "disabled", let before = stateBeforeDisabled {
+            stateBeforeDisabled = nil
+            setState(before ?? component.defaultStateName.flatMap { $0.contains("{{") ? resolvePropertyToString($0) : $0 }, animated: true)
+        }
+    }
+
     // MARK: - Trigger API
 
     /// Fire a trigger - looks up state name in component.triggers
@@ -913,7 +930,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             case .timer:
                 startTimer(for: event)
             case .appear:
-                executeAction(event.action)
+                for action in event.actions { executeAction(action) }
             case .disappear:
                 break // handled by cancelEventTriggers
             }
@@ -925,7 +942,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         // Fire disappear events before cancelling.
         if let events = component.onEvent {
             for event in events where event.event == .disappear {
-                executeAction(event.action)
+                for action in event.actions { executeAction(action) }
             }
         }
 
@@ -940,10 +957,10 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         let initialDelay = event.delay ?? 0
         let repeats = event.repeats ?? false
         let interval = event.interval ?? event.delay ?? 1.0
-        let action = event.action
+        let actions = event.actions
 
         if initialDelay == 0 {
-            runTimerTick(action)
+            runTimerTick(actions)
 
             if repeats {
                 let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] timer in
@@ -952,7 +969,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                         return
                     }
                     Task { @MainActor in
-                        self.runTimerTick(action)
+                        self.runTimerTick(actions)
                     }
                 }
                 activeTimers.append(timer)
@@ -961,7 +978,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             let timer = Timer.scheduledTimer(withTimeInterval: initialDelay, repeats: false) { [weak self] _ in
                 guard let self = self else { return }
                 Task { @MainActor in
-                    self.runTimerTick(action)
+                    self.runTimerTick(actions)
 
                     if repeats && !self.activeTimers.isEmpty {
                         let repeatTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] timer in
@@ -970,7 +987,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                                 return
                             }
                             Task { @MainActor in
-                                self.runTimerTick(action)
+                                self.runTimerTick(actions)
                             }
                         }
                         self.activeTimers.append(repeatTimer)
@@ -982,9 +999,9 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
     }
 
     /// A `timer` tick: refresh `now()` / `today()` readers, then run the action.
-    private func runTimerTick(_ action: DSL.Model.Action) {
+    private func runTimerTick(_ actions: [DSL.Model.Action]) {
         service.appVariableStore.pulseClock()
-        executeAction(action)
+        for action in actions { executeAction(action) }
     }
 
     /// Expand an action's transition reference into its concrete resolved form,
@@ -1013,6 +1030,8 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
     /// with the same store and an extended `context`, so every action type
     /// works at every depth.
     func executeAction(_ action: DSL.Model.Action, context: VariableContext? = nil, store: VariableStoreProtocol? = nil) {
+        // A text typed in the last 50 ms reaches its bound variable first.
+        BoundTextWriter.flushAll()
         if action.type.isVariableAction {
             let targetStore = store ?? variableStore
             let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
@@ -1245,8 +1264,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
 
         case .focus:
             if let targetId = action.target {
-                let fullPath = targetId.contains(".") ? targetId : "\(componentPath).\(targetId)"
-                service.context.focusManager.focus(id: fullPath)
+                service.context.focusManager.focus(target: targetId, from: componentPath)
             }
 
         case .focusNext:
@@ -1345,6 +1363,9 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                     }
                 }
             }
+
+        case .flow:
+            runFlow(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()))
 
         case .openRoute:
             guard let raw = action.path, !raw.isEmpty else {

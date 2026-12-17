@@ -249,6 +249,7 @@ final class A8: App8.DebugInstance {
     }
 
     private func attachRouter(app: DSL.Model.App, appService: App8Service, coordinator: FlowCoordinator) {
+        appService.setFlows(app.flows)
         let router = context.router ?? RouteRouter(app: app, service: appService, context: context)
         context.router = router
         if let link = earlyLink {

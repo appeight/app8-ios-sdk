@@ -211,3 +211,21 @@ extension DSL.Model.Component {
         }
     }
 }
+
+extension DSL.Model.Component {
+
+    /// A boolean written as `true` / `false` or as an expression
+    /// (`"{{!sending}}"`), resolved by the component and followed live.
+    struct BoolOrExpression: Decodable, Sendable {
+        let raw: String
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.singleValueContainer()
+            if let bool = try? c.decode(Bool.self) {
+                raw = bool ? "true" : "false"
+            } else {
+                raw = try c.decode(String.self)
+            }
+        }
+    }
+}

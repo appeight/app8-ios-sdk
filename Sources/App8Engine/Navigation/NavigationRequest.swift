@@ -54,6 +54,10 @@ public struct NavigationRequest {
     /// `selectTab` with `reselect: true`: on the selected tab, pop to its root, else scroll to the top.
     var reselect = false
 
+    /// A flow step with `history: "replace"` (flows.md): once pushed, the screen
+    /// under it goes when it is one of these.
+    var replacing: Set<String>?
+
     /// A modal that cannot open (an anchored popup whose anchor is not on
     /// screen) calls this instead: the action's `onFailure`.
     var onFailure: (@MainActor () -> Void)?

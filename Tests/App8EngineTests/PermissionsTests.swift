@@ -68,6 +68,9 @@ final class PermissionsTests: XCTestCase {
         let all = permissions(harness)
         XCTAssertEqual(Set(all.keys), ["notifications", "contacts", "camera", "photos", "microphone"])
         for name in ["contacts", "photos", "microphone"] { XCTAssertEqual(all[name], "unavailable", name) }
+        let system = try XCTUnwrap(app("system") as? [String: Any])
+        XCTAssertNotNil(system["region"], "one system value: region and keyboard beside permissions")
+        XCTAssertNotNil(system["keyboard"])
         for (name, status) in all { XCTAssertTrue(["notDetermined", "denied", "authorized", "unavailable"].contains(status), "\(name): \(status)") }
     }
 

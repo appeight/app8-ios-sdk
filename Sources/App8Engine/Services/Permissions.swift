@@ -104,7 +104,10 @@ final class SystemValues {
         self.store = store
         self.host = host
         for name in Permissions.names { statuses[name] = name == "camera" ? Permissions.cameraStatus() : (name == "notifications" ? .notDetermined : .unavailable) }
-        try? store.defineVariable(name: Self.variable, definition: VariableDefinition(type: .object, initialValue: value()))
+        // `system` also holds region and keyboard (App8Service): permissions go in beside them.
+        if store.hasVariable(name: Self.variable) { write() } else {
+            try? store.defineVariable(name: Self.variable, definition: VariableDefinition(type: .object, initialValue: value()))
+        }
         for name in [UIApplication.didBecomeActiveNotification, .app8PermissionsChanged] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.refresh() }
@@ -135,8 +138,10 @@ final class SystemValues {
 
     private func write() {
         guard let store else { return }
-        let now = value()
-        if let old = store.getValue(name: Self.variable) as? [String: Any], (old as NSDictionary).isEqual(to: now) { return }
+        let old = store.getValue(name: Self.variable) as? [String: Any] ?? [:]
+        var now = old
+        now.merge(value()) { $1 }
+        if (old as NSDictionary).isEqual(to: now) { return }
         try? store.setValue(name: Self.variable, value: now)
     }
 }

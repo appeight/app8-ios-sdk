@@ -44,6 +44,9 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
     private var propertyNumberOfLines: Int?
     /// Last applied text style, re-applied when `properties.numberOfLines` changes.
     private var currentTextModel: DSL.Model.Style.TextModel?
+    /// The style's font. Not `label.font`: once attributed text is set, UIKit
+    /// reports the font of its first character there (a span at offset 0).
+    private var baseFont: UIFont?
 
     // MARK: - Manual autoshrink (binary-search shrink-to-fit)
     // UILabel.adjustsFontSizeToFitWidth is unreliable for multi-line + attributed
@@ -516,7 +519,8 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
             // (2) ranges without an explicit .font still render correctly when
             //     UILabel reads from attributedText rather than `font`.
             var baseAttrs = textAttributes
-            if baseAttrs[.font] == nil, let font = label.font {
+            if baseFont == nil { baseFont = label.font }
+            if baseAttrs[.font] == nil, let font = baseFont {
                 baseAttrs[.font] = font
             }
             let attributed = NSMutableAttributedString(string: text, attributes: baseAttrs)
@@ -652,7 +656,7 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
         to attributed: NSMutableAttributedString
     ) {
         let totalLength = attributed.length
-        let baseSize = label.font?.pointSize ?? 17
+        let baseSize = (baseFont ?? label.font)?.pointSize ?? 17
         let hasLetterSpacing = currentTextModel?.letterSpacing?.type == .fixed
         for span in spans where !span.isSymbol {
             guard let spanFrom = span.from, let spanTo = span.to else { continue }
@@ -660,8 +664,19 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
             let to = max(from, min(spanTo, totalLength))
             guard to > from else { continue }
             let range = NSRange(location: from, length: to - from)
+            var spanFont: UIFont?
             if let family = span.fontFamily, let font = UIFont(name: family, size: baseSize) {
-                attributed.addAttribute(.font, value: font, range: range)
+                spanFont = font
+            }
+            // fontWeight / fontStyle (label.md, Spans): the range's font in that
+            // weight and style; the system font takes any weight, another
+            // family its bold and italic faces when it has them.
+            if span.fontWeight != nil || span.fontStyle != nil {
+                let font = spanFont ?? baseFont ?? label.font ?? UIFont.systemFont(ofSize: baseSize)
+                spanFont = Self.font(font, weight: span.fontWeight?.uiFontWeight, italic: span.fontStyle.map { $0 == .italic })
+            }
+            if let spanFont {
+                attributed.addAttribute(.font, value: spanFont, range: range)
             }
             if let color = viewModel?.resolveColor(span.color) {
                 attributed.addAttribute(.foregroundColor, value: color, range: range)
@@ -676,6 +691,24 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
             case nil: break
             }
         }
+    }
+
+    /// `font` in another weight and/or style (nil keeps it).
+    static func font(_ font: UIFont, weight: UIFont.Weight?, italic: Bool?) -> UIFont {
+        let isSystem = font.familyName.hasPrefix(".") || font.familyName == UIFont.systemFont(ofSize: 12).familyName
+        var out = font
+        if isSystem {
+            let current = (font.fontDescriptor.object(forKey: .traits) as? [UIFontDescriptor.TraitKey: Any])?[.weight] as? CGFloat
+            out = UIFont.systemFont(ofSize: font.pointSize, weight: weight ?? UIFont.Weight(current ?? UIFont.Weight.regular.rawValue))
+            let wasItalic = font.fontDescriptor.symbolicTraits.contains(.traitItalic)
+            if italic ?? wasItalic { out = out.italic() }
+            return out
+        }
+        var traits = font.fontDescriptor.symbolicTraits
+        if let weight { if weight.rawValue >= UIFont.Weight.semibold.rawValue { traits.insert(.traitBold) } else { traits.remove(.traitBold) } }
+        if let italic { if italic { traits.insert(.traitItalic) } else { traits.remove(.traitItalic) } }
+        if let descriptor = font.fontDescriptor.withSymbolicTraits(traits) { out = UIFont(descriptor: descriptor, size: font.pointSize) }
+        return out
     }
 
     /// Inline symbols (spans with `symbol`): SF Symbol attachments sized to
@@ -764,6 +797,7 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
         }
 
         label.font = textModel.resolveUIFont()
+        baseFont = label.font
         let maxLines = Self.effectiveNumberOfLines(property: propertyNumberOfLines, style: textModel.numberOfLines) ?? 0
         label.numberOfLines = maxLines
         clearWrapWidthIfSingleLine()
@@ -834,8 +868,11 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
                 // descent (as CSS does; the font's line gap is not part of
                 // it), so raise the baseline by half of it. The line pitch
                 // stays the same.
-                halfLeading = textModel.resolveUIFont().halfLeading(forLineHeight: lineHeight.value)
-                attrs[.baselineOffset] = halfLeading
+                // `leading: "above"`: all of it above the glyphs, UIKit's own.
+                if lineHeight.leading != .above {
+                    halfLeading = textModel.resolveUIFont().halfLeading(forLineHeight: lineHeight.value)
+                    attrs[.baselineOffset] = halfLeading
+                }
             case .multiplier:
                 paragraphStyle.lineHeightMultiple = lineHeight.value
             case .interLineSpacing:

@@ -5,6 +5,9 @@ extension DSL.Model {
         case longPress
         // TextField triggers
         case onTextChange
+        case onSubmit           // Return on a text field (before its `tap` actions)
+        case onFocus            // a text field or text view gains the focus (0.7.27)
+        case onBlur             // … and loses it
         // Collection triggers
         case onItemTap
         case onRefresh
@@ -25,6 +28,10 @@ extension DSL.Model {
         case onVideoStall       // buffering (timeControlStatus -> .waitingToPlayAtSpecifiedRate)
         case onVideoError       // AVPlayerItem.status == .failed
         case onTimeMark         // a marks[] boundary crossed (overlay: $markId)
+        // webView triggers (0.7.27; scope `navigation`, `error`)
+        case onNavigate
+        case onLoad
+        case onError
     }
 
     public struct Action: Decodable, Sendable {
@@ -153,6 +160,10 @@ extension DSL.Model {
         // openRoute (routes.md): a path, with an optional query (expression)
         var path: String?
 
+        // flow (flows.md): the flow's id, and the step after which to look
+        var flow: String?
+        var from: String?
+
         // Emit (host event bus)
         /// Event name for `.emit` actions. Convention: dotted lowercase
         /// (e.g. `connect.tapped`). Host code filters on this.
@@ -263,6 +274,7 @@ extension DSL.Model {
             // URL
             case openURL                  // Open a URL in Safari/system handler
             case openRoute                // Navigate by one of the app's routes (routes.md)
+            case flow                     // Show the first step of a flow whose `when` holds (flows.md)
 
             // Host event bus — engine forwards `name` + `payload` to subscribers
             // registered via `App8.Instance.subscribe(...)`. The engine itself
@@ -356,6 +368,7 @@ extension DSL.Model {
             case large              // system full height
             case fixed(Double)      // absolute height in points
             case fraction(Double)   // 0…1 of the largest detent height
+            case content            // as tall as the screen's content, following it (0.7.27)
 
             public init(from decoder: any Decoder) throws {
                 let c = try decoder.singleValueContainer()
@@ -368,6 +381,7 @@ extension DSL.Model {
                 switch s.lowercased() {
                 case "medium": self = .medium
                 case "large":  self = .large
+                case "content": self = .content
                 default:
                     if s.hasSuffix("%"), let pct = Double(s.dropLast()) {
                         self = .fraction(pct / 100)

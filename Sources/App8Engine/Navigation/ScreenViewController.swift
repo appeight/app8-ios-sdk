@@ -113,6 +113,16 @@ final class ScreenViewController: BaseViewController {
 
     override func systemBarBottomInset() -> CGFloat { tabStripeInset }
 
+    /// The part of a sheet the keyboard covers (`keepContentAboveKeyboardInSheet`),
+    /// applied as a delta like `tabStripeInset`.
+    /// The height above the bottom safe area while the keyboard is down, in a sheet.
+    var sheetRestingContentHeight: CGFloat?
+    var sheetKeyboardInset: CGFloat = 0 {
+        didSet {
+            additionalSafeAreaInsets.bottom = max(0, additionalSafeAreaInsets.bottom + sheetKeyboardInset - oldValue)
+        }
+    }
+
     // MARK: - Init
 
     init(
@@ -299,6 +309,10 @@ final class ScreenViewController: BaseViewController {
         )
         streamingSession?.start()
     }
+
+    /// `dismissKeyboardOnTap: false` keeps the keyboard on a tap outside the
+    /// fields. The base controller's own tap ended editing whatever it said.
+    override var endsEditingOnTap: Bool { dismissKeyboardOnTap }
 
     private func configureKeyboardDismissal() {
         if dismissKeyboardOnTap {
@@ -667,6 +681,7 @@ final class ScreenViewController: BaseViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        keepContentAboveKeyboardInSheet()
         if let window = view.window { titleViewService?.windowDidResize(to: window.bounds.size, safeArea: window.safeAreaInsets) }
         measureSearchMarginIfNeeded()
         updateSearchWidth()
@@ -676,6 +691,8 @@ final class ScreenViewController: BaseViewController {
         (tabBarController as? TabBarScreenViewController)?.tabScreenDidLayout(self)
         // A popup sized by its content follows it (transitions.md, "Height from the content").
         (navigationController?.parent as? ModalViewController)?.transitionManager?.presentationController?.contentMayHaveChanged()
+        // A native sheet with a "content" detent follows it too.
+        (navigationController?.parent as? ModalViewController)?.contentDetent?.contentMayHaveChanged()
     }
 
     /// The large title collapses as the screen's main scroll view scrolls.
@@ -1039,5 +1056,42 @@ extension ScreenViewController: UISearchResultsUpdating, UISearchBarDelegate, UI
 
     private func runSearchCancel() {
         navigationBarConfig?.search?.onCancel?.forEach { actionHandler?($0) }
+    }
+}
+
+// MARK: - Keyboard in a sheet
+
+extension ScreenViewController {
+
+    /// A sheet resting below its largest detent grows by the keyboard's height
+    /// when the keyboard opens (UIKit raises its top and keeps its bottom
+    /// behind the keyboard), without a safe area for it: the screen's content
+    /// would stretch under the keyboard. The part the keyboard covers becomes
+    /// a bottom inset, so the content keeps the height it had.
+    func keepContentAboveKeyboardInSheet() {
+        var root: UIViewController = self
+        while let parent = root.parent { root = parent }
+        guard let window = view.window,
+              root.presentingViewController != nil,
+              let sheet = root.presentationController as? UISheetPresentationController,
+              root.modalPresentationStyle == .pageSheet || root.modalPresentationStyle == .formSheet,
+              traitCollection.horizontalSizeClass == .compact else { return }
+        let selected = sheet.selectedDetentIdentifier ?? sheet.detents.first?.identifier
+        let keyboard = context.keyboardService.plainAnimationItem
+        var inset: CGFloat = 0
+        if selected != .large, keyboard.height > 0, !keyboard.frame.isEmpty {
+            let bottom = view.convert(view.bounds, to: window).maxY
+            let covered = bottom - window.convert(keyboard.frame, from: nil).minY
+            let base = view.safeAreaInsets.bottom - sheetKeyboardInset
+            inset = max(0, covered - base)
+            // The content keeps the height it had with the keyboard down: UIKit
+            // can grow the sheet by more than the keyboard covers.
+            if let resting = sheetRestingContentHeight {
+                inset = max(inset, view.bounds.height - base - resting)
+            }
+        } else if keyboard.height <= 0, sheetKeyboardInset == 0, selected != .large {
+            sheetRestingContentHeight = view.bounds.height - view.safeAreaInsets.bottom
+        }
+        if abs(sheetKeyboardInset - inset) > 0.5 { sheetKeyboardInset = inset }
     }
 }

@@ -150,6 +150,15 @@ extension DSL.Model.Style {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             let t = try container.decodeIfPresent(SType.self, forKey: .type)
 
+            // Short material form (states.md): `{ "fill": { … } }`, the layer's
+            // type as its one key, no `id`, `type` or `content`. It used to
+            // decode as nothing, so the layer was dropped.
+            if t == nil, !container.contains(.id), !container.contains(.content),
+               let short = try Self.shortMaterialLayer(decoder, json: jsonStringRepresentation) {
+                self.base = short
+                return
+            }
+
             // Determine whether `content` exists and is non-nil
             let hasNonNilContent: Bool = {
                 guard container.contains(.content) else { return false }
@@ -217,6 +226,32 @@ extension DSL.Model.Style {
             }
         }
         
+        private struct ShortKey: CodingKey {
+            let stringValue: String
+            init(stringValue: String) { self.stringValue = stringValue }
+            var intValue: Int? { nil }
+            init?(intValue: Int) { nil }
+        }
+
+        /// A layer written `{ "<type>": <content> }`: one key, a material type.
+        private static func shortMaterialLayer(_ decoder: any Decoder, json: String?) throws -> (any `Protocol`)? {
+            let c = try decoder.container(keyedBy: ShortKey.self)
+            guard c.allKeys.count == 1, let key = c.allKeys.first,
+                  let type = SType.Key(rawValue: key.stringValue) else { return nil }
+            let id = "\(type.rawValue):\(json ?? "")"
+            func entity<C: Decodable & Sendable>(_: C.Type) throws -> any `Protocol` {
+                ConcreteEntity(Pointer(id: id, type: .key(type), typeSpecified: true), content: try c.decode(C.self, forKey: key))
+            }
+            switch type {
+            case .fill: return try entity(Fill.self)
+            case .outline: return try entity(Outline.self)
+            case .shadow: return try entity(Shadow.self)
+            case .corner: return try entity(Corner.self)
+            case .visualEffect: return try entity(VisualEffect.self)
+            default: return nil
+            }
+        }
+
         init<Content: Decodable & Sendable>(_ concreteEntity: ConcreteEntity<Content>) {
             base = concreteEntity
         }

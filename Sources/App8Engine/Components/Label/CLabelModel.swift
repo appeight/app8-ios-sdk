@@ -60,6 +60,14 @@ extension DSL.Model.Component {
                 let spacing: Double?
                 /// Pair kerning in the span's range (styles.md, Kerning). Since 0.7.27.
                 var kerning: DSL.Model.Style.TextModel.Kerning? = nil
+                /// Range spans: the weight and style of the text in the range (0.7.27).
+                var fontWeight: DSL.Model.Style.Font.Weight? = nil
+                var fontStyle: FontStyle? = nil
+
+                enum FontStyle: String, SafeEnumCodable, Sendable {
+                    case normal, italic
+                    static var unknownCase: Self { .normal }
+                }
 
                 init(from: Int? = nil, to: Int? = nil, fontFamily: String? = nil, color: String? = nil,
                      symbol: String? = nil, at: Int? = nil, scale: Double? = nil, weight: DSL.Model.Style.Font.Weight? = nil, spacing: Double? = nil) {
@@ -75,7 +83,7 @@ extension DSL.Model.Component {
                 }
 
                 private enum CodingKeys: String, CodingKey {
-                    case from, to, fontFamily, color, symbol, at, scale, weight, spacing, kerning
+                    case from, to, fontFamily, color, symbol, at, scale, weight, spacing, kerning, fontWeight, fontStyle
                 }
 
                 init(from decoder: Decoder) throws {
@@ -96,6 +104,8 @@ extension DSL.Model.Component {
                     weight = try? c.decodeIfPresent(DSL.Model.Style.Font.Weight.self, forKey: .weight)
                     spacing = try c.decodeIfPresent(Double.self, forKey: .spacing)
                     kerning = (try? c.decodeIfPresent(DSL.Model.Style.TextModel.Kerning.self, forKey: .kerning)) ?? nil
+                    fontWeight = (try? c.decodeIfPresent(DSL.Model.Style.Font.Weight.self, forKey: .fontWeight)) ?? nil
+                    fontStyle = (try? c.decodeIfPresent(FontStyle.self, forKey: .fontStyle)) ?? nil
                 }
 
                 var isSymbol: Bool { symbol != nil }
