@@ -188,6 +188,8 @@ final class FlowCoordinator {
         }
 
         let gate = context.pendingDismissal
+        // A flow step that replaces the step under it (flows.md): read while the action posts.
+        let replacing = context.flowReplacing
         if gate == nil, case .push = request.type, let prepared = request.preparedScreen,
            request.transition?.kind == DSL.Model.ScreenTransition.Resolved.Kind.none,
            currentFlowViewController?.pushPrepared(prepared) == true {
@@ -197,9 +199,30 @@ final class FlowCoordinator {
             await gate?.value
             do {
                 try await handleRequest(request, afterDismiss: gate != nil)
+                if let replacing, case .push = request.type { self.dropStepUnderTop(replacing) }
             } catch {
                 context.logger.critical("Navigation error: \(error.localizedDescription)")
             }
+        }
+    }
+
+    /// A pushed flow step with `history: "replace"`: the step under it leaves
+    /// the stack once the push has finished, so back skips it.
+    private func dropStepUnderTop(_ replacing: Set<String>) {
+        let top = currentFlowViewController?.presentedModal?.topScreenViewController ?? currentFlowViewController?.topScreenViewController
+        guard let nav = top?.navigationController else { return }
+        let drop = { [weak nav] in
+            guard let nav else { return }
+            var stack = nav.viewControllers
+            guard stack.count >= 2, let below = stack[stack.count - 2] as? ScreenViewController,
+                  let id = below.screenId, replacing.contains(id) else { return }
+            stack.remove(at: stack.count - 2)
+            nav.setViewControllers(stack, animated: false)
+        }
+        if let coordinator = nav.transitionCoordinator {
+            coordinator.animate(alongsideTransition: nil) { _ in MainActor.assumeIsolated { drop() } }
+        } else {
+            drop()
         }
     }
 

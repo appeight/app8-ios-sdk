@@ -1355,6 +1355,9 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                 }
             }
 
+        case .flow:
+            runFlow(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()))
+
         case .openRoute:
             guard let raw = action.path, !raw.isEmpty else {
                 service.context.logger.warning("openRoute without 'path' — ignored. componentPath='\(componentPath)'")

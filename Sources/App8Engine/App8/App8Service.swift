@@ -29,6 +29,21 @@ final class App8Service: A8.DataSourceHolder {
     /// (variables.md, System values). An app variable with the same name takes its place.
     private static let systemVariable = "system"
     @MainActor private var appOwnsSystemVariable = false
+
+    /// `flow.<id>.*` (flows.md). An app variable with the same name takes its place.
+    static let flowVariable = "flow"
+    @MainActor private(set) var appOwnsFlowVariable = false
+    /// `app.json` `flows`, by id.
+    @MainActor private(set) var flowDefinitions: [String: FlowDefinition] = [:]
+    @MainActor var flowRuns: [String: FlowRun] = [:]
+
+    /// The app's flows; their readable values start empty.
+    @MainActor func setFlows(_ json: JSONValue?) {
+        flowDefinitions = FlowDefinition.all(from: json, logger: context.logger)
+        guard !flowDefinitions.isEmpty, !appOwnsFlowVariable, !appVariableStore.hasVariable(name: Self.flowVariable) else { return }
+        let initial = flowDefinitions.keys.reduce(into: [String: Any]()) { $0[$1] = Self.emptyFlowValue }
+        try? appVariableStore.defineVariable(name: Self.flowVariable, definition: VariableDefinition(type: .object, initialValue: initial))
+    }
     @MainActor private var keyboardHeight: Double = 0
     @MainActor private var keyboardVisible = false
     @MainActor private var keyboardCancellable: Any?
@@ -100,9 +115,10 @@ final class App8Service: A8.DataSourceHolder {
         // Computed app variables after the variables they read: defined
         // first, a computed variable failed to evaluate and was dropped.
         for (name, definition) in VariableDefinitionOrder.sorted(definitions)
-        where !appVariableStore.hasVariable(name: name) || (name == Self.screenVariable && !appOwnsScreenVariable) || (name == Self.systemVariable && !appOwnsSystemVariable) {
+        where !appVariableStore.hasVariable(name: name) || (name == Self.screenVariable && !appOwnsScreenVariable) || (name == Self.systemVariable && !appOwnsSystemVariable) || (name == Self.flowVariable && !appOwnsFlowVariable) {
             if name == Self.screenVariable { appOwnsScreenVariable = true }
             if name == Self.systemVariable { appOwnsSystemVariable = true }
+            if name == Self.flowVariable { appOwnsFlowVariable = true }
             do {
                 try appVariableStore.defineVariable(name: name, definition: definition.query == nil ? definition : definition.withResolvedValue(QueryValue.idle))
             } catch {

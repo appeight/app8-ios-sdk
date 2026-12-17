@@ -64,6 +64,10 @@ final class App8Context {
     /// Opens links through the app's `routes` (routes.md); nil before the app loads.
     var router: RouteRouter?
 
+    /// Set while a flow step with `history: "replace"` posts its navigation
+    /// (flows.md): the pushed step takes the place of one of these screens.
+    var flowReplacing: Set<String>?
+
     /// Set while a context menu's `onPreviewTap` runs: the expanding preview
     /// is the transition, so a push it starts runs without one of its own
     /// (context-menu.md, `onPreviewTap`).

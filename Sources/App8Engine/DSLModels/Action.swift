@@ -157,6 +157,10 @@ extension DSL.Model {
         // openRoute (routes.md): a path, with an optional query (expression)
         var path: String?
 
+        // flow (flows.md): the flow's id, and the step after which to look
+        var flow: String?
+        var from: String?
+
         // Emit (host event bus)
         /// Event name for `.emit` actions. Convention: dotted lowercase
         /// (e.g. `connect.tapped`). Host code filters on this.
@@ -259,6 +263,7 @@ extension DSL.Model {
             // URL
             case openURL                  // Open a URL in Safari/system handler
             case openRoute                // Navigate by one of the app's routes (routes.md)
+            case flow                     // Show the first step of a flow whose `when` holds (flows.md)
 
             // Host event bus — engine forwards `name` + `payload` to subscribers
             // registered via `App8.Instance.subscribe(...)`. The engine itself

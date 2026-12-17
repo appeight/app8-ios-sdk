@@ -34,6 +34,8 @@ extension DSL.Model {
         /// A component drawn above every screen, the tab bar and modals
         /// (navigation.md, "App overlay"). Since 0.7.27.
         let overlay: Overlay?
+        /// Flows of ordered steps by id (flows.md), read when a `flow` action runs. Since 0.7.27.
+        let flows: JSONValue?
 
         /// `overlay`: the id of a component in `components/` (or `{ "component": id }`).
         struct Overlay: Decodable {
