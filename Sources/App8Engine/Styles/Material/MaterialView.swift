@@ -144,6 +144,7 @@ final class MaterialView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         updateBackdropSampling()
+        if trackedViews.contains(where: { $0.isGlass && !$0.isContainerGlass }) { setNeedsLayout() }
     }
 
     /// The container glass effect view, if the current material declares one.
@@ -194,6 +195,20 @@ final class MaterialView: UIView {
             setGeometry(of: tracked.layer, mirroring: hostResize)
         }
         for tracked in trackedViews {
+            // Glass drawn by a group (styles.md, Glass that merges) is placed by it.
+            if tracked.isGlass, !tracked.isContainerGlass, let glass = tracked.view as? UIVisualEffectView,
+               let group = GlassGroupView.group(for: self) {
+                group.adopt(glass, owner: self)
+                continue
+            }
+            if let view = tracked.view, view.superview !== self, !(view is GlassGroupView) {
+                // Out of a group that is gone: back to its owner.
+                insertSubview(view, at: 0)
+                view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                view.isHidden = false
+                view.alpha = 1
+                if let glass = view as? UIVisualEffectView { GlassGroupView.restoreHeldEffect(of: glass) }
+            }
             setGeometry(of: tracked.view?.layer, mirroring: hostResize)
         }
         // Re-resolve a size-dependent (fraction) corner now that bounds are known.
@@ -603,6 +618,9 @@ final class MaterialView: UIView {
         style: DSL.Model.Style.VisualEffect,
         cornerStyle: DSL.Model.Style.Corner?
     ) -> UIVisualEffectView {
+        if style.glassGroup == true {
+            return GlassGroupView(spacing: style.spacing ?? 0)
+        }
         let effect: UIVisualEffect
         var isGlass26 = false
         if let blur = style.blur {
