@@ -192,6 +192,8 @@ extension DSL.Model {
         var quality: AnyCodableValue?
         /// capturePhoto: chooser texts `camera`, `library`, `cancel` (expressions).
         var labels: [String: String]?
+        /// captureVideo: the camera stops recording after this many seconds (number or expression). Since 0.7.27.
+        var maxDuration: AnyCodableValue?
         /// capturePhoto: runs when the user closes the camera, library or chooser.
         /// openURL web flow: runs when the user closes the flow.
         var onCancel: ActionList?
@@ -199,7 +201,7 @@ extension DSL.Model {
         var returnURL: String?
         /// openURL web flow: runs on the return, with `returned` in scope.
         var onReturn: ActionList?
-        /// deletePhoto: the `photo://` reference (expression).
+        /// deletePhoto: the `photo://` or `video://` reference (expression).
         var ref: String?
 
         /// wait: the delay in seconds (number or expression).
@@ -319,6 +321,7 @@ extension DSL.Model {
 
             // Photos (photos.md): camera / library into a stored `photo://` reference
             case capturePhoto
+            case captureVideo
             case deletePhoto
 
             // System (actions.md, 0.7.27)

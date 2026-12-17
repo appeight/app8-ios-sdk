@@ -5,7 +5,8 @@
 //  File bodies of `request` and operations (operations.md, "Sending files"):
 //  `{ file, contentType, image? }` sends the file's bytes, `{ multipart: { … } }`
 //  a form. A file value is only ever a reference the engine made (a stored
-//  `photo://` photo of this app); anything else is never read.
+//  `photo://` photo or `video://` video of this app); anything else is never
+//  read. `video` exports a video as MP4 first.
 //
 
 import UIKit
@@ -17,11 +18,14 @@ enum RequestBody {
         case notAReference(String)
         /// The stored file could not be read.
         case unreadable(String)
+        /// A video could not be exported, or is longer than `maxDuration`.
+        case video(String)
 
         var message: String {
             switch self {
             case .notAReference(let v): return "request.file.notAReference: '\(v.prefix(80))' is not a file reference made by the engine; nothing was sent"
             case .unreadable(let v): return "request.file.unreadable: '\(v.prefix(80))' could not be read; nothing was sent"
+            case .video(let v): return "request.file.video: \(v); nothing was sent"
             }
         }
     }
@@ -32,10 +36,10 @@ enum RequestBody {
         let contentType: String
     }
 
-    /// A body is a file when it has exactly `file` and `contentType`, and maybe `image`.
+    /// A body is a file when it has exactly `file` and `contentType`, and maybe `image` or `video`.
     static func fileSpec(_ body: Any?) -> [String: Any]? {
         guard let o = body as? [String: Any], o["file"] != nil, o["contentType"] != nil,
-              Set(o.keys).isSubset(of: ["file", "contentType", "image"]) else { return nil }
+              Set(o.keys).isSubset(of: ["file", "contentType", "image", "video"]) else { return nil }
         return o
     }
 
@@ -47,20 +51,41 @@ enum RequestBody {
 
     static func isFileOrForm(_ body: Any?) -> Bool { fileSpec(body) != nil || multipartSpec(body) != nil }
 
-    /// The stored file a value names, or a failure. Only `photo://<uuid>` of an existing photo of `appId`.
+    /// The stored file a value names, or a failure. Only `photo://<uuid>` of an existing photo of `appId`,
+    /// or `video://<uuid>` of an existing video of `appId`.
     static func fileURL(_ value: Any?, appId: String) throws -> URL {
         let text = (value as? String) ?? (value.map { "\($0)" } ?? "null")
+        if let id = VideoStore.videoId(value) {
+            guard let url = VideoStore.fileURL(appId: appId, id: id) else { throw Failure.notAReference(text) }
+            return url
+        }
         guard let id = PhotoStore.photoId(value), let url = PhotoStore.fileURL(appId: appId, id: id),
               FileManager.default.fileExists(atPath: url.path) else { throw Failure.notAReference(text) }
         return url
     }
 
-    /// Reads (and for `image`, scales and re-encodes) one file.
-    static func fileData(_ spec: [String: Any], appId: String) throws -> Data {
+    /// Reads (for `image`, scales and re-encodes; for `video`, exports as MP4) one file.
+    static func fileData(_ spec: [String: Any], appId: String) async throws -> Data {
         let url = try fileURL(spec["file"], appId: appId)
-        guard let raw = try? Data(contentsOf: url) else { throw Failure.unreadable("\(spec["file"] ?? "")") }
-        guard let image = spec["image"] as? [String: Any] else { return raw }
-        return try scaled(raw, options: image, name: "\(spec["file"] ?? "")")
+        let name = "\(spec["file"] ?? "")"
+        if let video = spec["video"] as? [String: Any], VideoStore.videoId(spec["file"]) != nil {
+            let exported: URL
+            do {
+                exported = try await VideoStore.exportMP4(
+                    url, maxHeight: PhotoProcessing.Options.number(video["maxHeight"]),
+                    maxDuration: PhotoProcessing.Options.number(video["maxDuration"]))
+            } catch VideoStore.ExportFailure.tooLong(let seconds, let max) {
+                throw Failure.video("'\(name.prefix(80))' is \(Int(seconds.rounded())) s, longer than maxDuration \(Int(max)) s")
+            } catch {
+                throw Failure.video("'\(name.prefix(80))' could not be exported: \(error)")
+            }
+            defer { try? FileManager.default.removeItem(at: exported) }
+            guard let data = try? Data(contentsOf: exported) else { throw Failure.unreadable(name) }
+            return data
+        }
+        guard let raw = try? Data(contentsOf: url) else { throw Failure.unreadable(name) }
+        guard let image = spec["image"] as? [String: Any], PhotoStore.photoId(spec["file"]) != nil else { return raw }
+        return try scaled(raw, options: image, name: name)
     }
 
     /// `image`: shorter side down to `shorterSide` (never enlarged), JPEG at `quality` (0.8).
@@ -87,9 +112,9 @@ enum RequestBody {
 
     /// The bytes of a file or form body; nil for a JSON body. Throws before anything is read
     /// when a file value is not a reference the engine made.
-    static func encode(_ body: Any?, appId: String, boundary: String = "app8-" + UUID().uuidString.lowercased()) throws -> Encoded? {
+    static func encode(_ body: Any?, appId: String, boundary: String = "app8-" + UUID().uuidString.lowercased()) async throws -> Encoded? {
         if let spec = fileSpec(body) {
-            return Encoded(data: try fileData(spec, appId: appId), contentType: "\(spec["contentType"] ?? "application/octet-stream")")
+            return Encoded(data: try await fileData(spec, appId: appId), contentType: "\(spec["contentType"] ?? "application/octet-stream")")
         }
         guard let parts = multipartSpec(body) else { return nil }
         // Every file value is checked before any file is read.
@@ -102,7 +127,7 @@ enum RequestBody {
                 let name = (o["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? key
                 let type = (o["contentType"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "application/octet-stream"
                 add("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(quoted(key))\"; filename=\"\(quoted(name))\"\r\nContent-Type: \(type)\r\n\r\n")
-                data.append(try fileData(o, appId: appId))
+                data.append(try await fileData(o, appId: appId))
                 add("\r\n")
             } else if let text = textValue(value) {
                 add("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(quoted(key))\"\r\n\r\n\(text)\r\n")

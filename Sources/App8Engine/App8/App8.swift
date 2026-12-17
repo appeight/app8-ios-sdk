@@ -43,6 +43,7 @@ public struct App8 {
         App8Session.end()
         VariablePersistence.clearAll()
         PhotoStore.clearAll()
+        VideoStore.clearAll()
     }
 
     /// Second step of an account change: call it once `prepareRequest` adds the new account's
