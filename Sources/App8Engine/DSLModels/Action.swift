@@ -180,7 +180,12 @@ extension DSL.Model {
         /// capturePhoto: chooser texts `camera`, `library`, `cancel` (expressions).
         var labels: [String: String]?
         /// capturePhoto: runs when the user closes the camera, library or chooser.
+        /// openURL web flow: runs when the user closes the flow.
         var onCancel: ActionList?
+        /// openURL: makes a web flow; the link start that closes it (expression). Since 0.7.27.
+        var returnURL: String?
+        /// openURL web flow: runs on the return, with `returned` in scope.
+        var onReturn: ActionList?
         /// deletePhoto: the `photo://` reference (expression).
         var ref: String?
 

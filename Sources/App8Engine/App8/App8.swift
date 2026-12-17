@@ -238,6 +238,8 @@ final class A8: App8.DebugInstance {
 
     @discardableResult
     public func open(link: URL) -> Bool {
+        // The open web flow's return link closes it and opens nothing else.
+        if context.webFlow?.take(link) == true { return true }
         guard let router = context.router else {
             // Before the app has loaded: kept and tried with the first screen.
             earlyLink = link

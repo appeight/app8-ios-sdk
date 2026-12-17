@@ -1306,6 +1306,9 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                 UISelectionFeedbackGenerator().selectionChanged()
             }
 
+        case .openURL where action.returnURL != nil:
+            runWebFlow(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
         case .openURL:
             if let urlString = action.url {
                 let resolved = context.map { "\(resolveProperty(urlString, context: $0))" } ?? resolvePropertyToString(urlString)
