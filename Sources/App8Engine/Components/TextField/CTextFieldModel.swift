@@ -50,6 +50,11 @@ extension DSL.Model.Component {
             /// written as is (`"(###) ###-####"`). Letters typed are dropped.
             let inputMask: String?
 
+            /// With `inputMask`: the part not typed yet, drawn after the typed
+            /// text in the placeholder's colour (`"MM / DD / YYYY"`). Never in
+            /// the value; the caret and the delete key do not see it.
+            let inputMaskPlaceholder: String?
+
             /// Allowed characters (regex pattern matched against each insertion)
             let allowedCharacters: String?
 
