@@ -474,6 +474,46 @@ final class CCollectionViewModel: CBaseViewModel<CollectionContent> {
         return resolveColor(raw, context: VariableContext(store: cellStore))
     }
 
+    // MARK: - Reorder
+
+    /// `reorder.enabled` now (default true); false without `reorder`.
+    var reorderEnabled: Bool {
+        guard let reorder = component.properties.reorder else { return false }
+        guard currentSections.count == 1 else { return false }
+        guard let raw = reorder.enabled else { return true }
+        return resolvePropertyToBool(raw) ?? false
+    }
+
+    /// The variable a `data` of the bare form `{{name}}` reads, when it exists.
+    var reorderVariable: String? {
+        guard let data = component.properties.data?.trimmingCharacters(in: .whitespaces),
+              data.hasPrefix("{{"), data.hasSuffix("}}") else { return nil }
+        let name = String(data.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }),
+              variableStore.hasVariable(name: name) else { return nil }
+        return name
+    }
+
+    /// The item at `from` moved to `to` (one section): the sections follow at
+    /// once, a `data` variable is written in the new order, then `onReorder` runs.
+    func commitReorder(from: Int, to: Int) {
+        guard from != to, let section = currentSections.first,
+              section.items.indices.contains(from), section.items.indices.contains(to) else { return }
+        var items = section.items
+        let moved = items.remove(at: from)
+        items.insert(moved, at: to)
+        let values = items.map { $0.data.value }
+        let reindexed = items.enumerated().map { ItemWrapper(index: $0.offset, data: $0.element.data, templateKey: $0.element.templateKey, sectionTemplate: $0.element.sectionTemplate) }
+        let updated = Section(key: section.key, items: reindexed, definition: section.definition)
+        sectionsSubject.send([updated])
+        if let name = reorderVariable {
+            try? variableStore.setValue(name: name, value: values)
+        }
+        guard let actions = component.properties.reorder?.onReorder, !actions.isEmpty else { return }
+        let id = valueAtKeyPath(moved.data.value, keyPath: component.properties.changes?.itemId ?? "id") ?? NSNull()
+        executeActions(actions, scope: ["reorder": ["items": values, "from": from, "to": to, "id": id]], label: "onReorder")
+    }
+
     // MARK: - Selection
 
     func handleSelection(at indexPath: IndexPath) {
