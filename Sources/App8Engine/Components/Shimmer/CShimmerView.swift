@@ -19,6 +19,9 @@ class CShimmerView: App8BaseView<DSL.Model.Component.Shimmer.C>, CViewProtocol {
     /// `target: content`: the children's pixels, the mask of the sweep.
     private let contentMask = CALayer()
     private var contentMaskSize: CGSize = .zero
+    /// `effect: fade`: the moving band that fades the children's pixels (the content view's mask).
+    private let fadeMask = CAGradientLayer()
+    private var fadeMaskSize: CGSize = .zero
 
     private var propertiesCancellable: AnyCancellable?
     private var variablesCancellable: AnyCancellable?
@@ -76,7 +79,10 @@ class CShimmerView: App8BaseView<DSL.Model.Component.Shimmer.C>, CViewProtocol {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if shimmerLayer.superlayer != nil {
+        if contentView.layer.mask === fadeMask {
+            // The band follows the shimmer's size.
+            if contentView.bounds.size != fadeMaskSize { startFade() }
+        } else if shimmerLayer.superlayer != nil {
             // Update frame/radius without restarting the animation.
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -107,7 +113,7 @@ class CShimmerView: App8BaseView<DSL.Model.Component.Shimmer.C>, CViewProtocol {
             startShimmerAnimation()
         } else if !shouldAnimate && isShimmerAnimating {
             stopShimmerAnimation()
-        } else if isShimmerAnimating && sweepsContentOnly {
+        } else if isShimmerAnimating && sweepsContentOnly && props.effect != .fade {
             // The children may have changed with the variables.
             DispatchQueue.main.async { [weak self] in self?.updateContentMask() }
         }
@@ -119,6 +125,11 @@ class CShimmerView: App8BaseView<DSL.Model.Component.Shimmer.C>, CViewProtocol {
         guard let vm = viewModel else { return }
         guard contentView.bounds.size != .zero else { return }
         let props = vm.currentProperties
+        if props.effect == .fade {
+            startFade()
+            isShimmerAnimating = true
+            return
+        }
         let duration = props.duration ?? 1.5
         let direction = props.direction ?? .leftToRight
 
@@ -151,6 +162,58 @@ class CShimmerView: App8BaseView<DSL.Model.Component.Shimmer.C>, CViewProtocol {
 
         isShimmerAnimating = true
         updateContentMask()
+    }
+
+    /// `effect: fade` (shimmer.md, Effect): the content view's mask is a gradient,
+    /// opaque but for a transparent band (alpha 1, 1, 0, 1, 1), that moves by
+    /// twice the shimmer's length per pass, its centre from half a length before
+    /// the start edge to half a length past the end. Only the children's own
+    /// pixels fade; nothing is drawn between them. One repeating layer animation
+    /// on `position`: with it removed the mask's model place keeps the band
+    /// outside, so the shapes show at full opacity at rest.
+    private func startFade() {
+        guard let props = viewModel?.currentProperties else { return }
+        let size = contentView.bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+        let vertical = props.direction == .topToBottom
+        let length = vertical ? size.height : size.width
+        let band = CGFloat(max(0.01, props.bandWidth ?? 1))
+        // Half the mask, in lengths: at least 1.5 (the band's centre runs from -0.5 to 1.5),
+        // and wide enough that the band's ends never leave the mask.
+        let half = max(1.5, 1 + band / 2)
+        let a = (half - band / 2) / (2 * half), b = (half + band / 2) / (2 * half)
+        let opaque = UIColor.black.cgColor, clear = UIColor.black.withAlphaComponent(0).cgColor
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fadeMask.colors = [opaque, opaque, clear, opaque, opaque]
+        fadeMask.locations = [0, NSNumber(value: Double(a)), 0.5, NSNumber(value: Double(b)), 1]
+        fadeMask.startPoint = vertical ? CGPoint(x: 0.5, y: 0) : CGPoint(x: 0, y: 0.5)
+        fadeMask.endPoint = vertical ? CGPoint(x: 0.5, y: 1) : CGPoint(x: 1, y: 0.5)
+        fadeMask.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        fadeMask.bounds = vertical ? CGRect(x: 0, y: 0, width: size.width, height: 2 * half * length) : CGRect(x: 0, y: 0, width: 2 * half * length, height: size.height)
+        // At rest: the band ends at the start edge.
+        let rest = -band / 2 * length
+        fadeMask.position = vertical ? CGPoint(x: size.width / 2, y: rest) : CGPoint(x: props.direction == .rightToLeft ? length - rest : rest, y: size.height / 2)
+        CATransaction.commit()
+        contentView.layer.mask = fadeMask
+        fadeMaskSize = size
+
+        var from = -0.5 * length, to = 1.5 * length
+        if props.direction == .rightToLeft { (from, to) = (length - from, length - to) }
+        let move = CABasicAnimation(keyPath: vertical ? "position.y" : "position.x")
+        move.fromValue = from
+        move.toValue = to
+        move.duration = props.duration ?? 1.5
+        move.timingFunction = CAMediaTimingFunction(name: {
+            switch props.curve ?? .linear {
+            case .linear: return .linear
+            case .easeIn: return .easeIn
+            case .easeOut: return .easeOut
+            case .easeInOut: return .easeInEaseOut
+            }
+        }())
+        move.repeatCount = .infinity
+        fadeMask.add(move, forKey: "shimmerFade")
     }
 
     /// The target the sweep lights; `content` masks it by the children's own
@@ -191,6 +254,9 @@ class CShimmerView: App8BaseView<DSL.Model.Component.Shimmer.C>, CViewProtocol {
     }
 
     private func stopShimmerAnimation() {
+        fadeMask.removeAnimation(forKey: "shimmerFade")
+        if contentView.layer.mask === fadeMask { contentView.layer.mask = nil }
+        fadeMaskSize = .zero
         shimmerLayer.removeAnimation(forKey: "shimmer")
         shimmerLayer.removeFromSuperlayer()
         isShimmerAnimating = false
