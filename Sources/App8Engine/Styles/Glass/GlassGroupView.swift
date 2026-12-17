@@ -127,6 +127,21 @@ final class GlassGroupView: UIVisualEffectView {
 
     private static var heldKey: UInt8 = 0
 
+    /// The effect a group holds back for `glass` until it can draw it (nil when none).
+    static func heldEffect(of glass: UIVisualEffectView) -> UIVisualEffect? {
+        objc_getAssociatedObject(glass, &heldKey) as? UIVisualEffect
+    }
+
+    /// Sets a glass view's effect; while a group holds it back, the held one
+    /// changes, so a tint set then is drawn once the group shows the glass.
+    static func setEffect(_ effect: UIVisualEffect?, on glass: UIVisualEffectView) {
+        if heldEffect(of: glass) != nil {
+            objc_setAssociatedObject(glass, &heldKey, effect, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        } else {
+            glass.effect = effect
+        }
+    }
+
     /// Glass going back to its owner gets the effect a group held back.
     static func restoreHeldEffect(of glass: UIVisualEffectView) {
         guard let effect = objc_getAssociatedObject(glass, &heldKey) as? UIVisualEffect else { return }
@@ -141,7 +156,8 @@ final class GlassGroupView: UIVisualEffectView {
             guard let glass = members[index].glass, let owner = members[index].owner else { continue }
             place(glass, over: owner)
             if !members[index].live, !glass.isHidden, glass.bounds.width > 0, glass.bounds.height > 0, armIfReady() {
-                glass.effect = members[index].effect
+                // The effect as it is now: a tint set after the glass joined is in the held one.
+                glass.effect = Self.heldEffect(of: glass) ?? members[index].effect
                 objc_setAssociatedObject(glass, &Self.heldKey, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
                 members[index].live = true
             }
