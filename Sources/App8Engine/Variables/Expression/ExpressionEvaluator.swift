@@ -1146,6 +1146,12 @@ public final class ExpressionEvaluator {
     }
 
     private func parseDate(_ value: Any?) -> Date? {
+        // A number is milliseconds since 1970 (UTC). Since 0.7.27. Not a boolean.
+        if !(value is Bool), let n = value as? NSNumber ?? (value as? Int).map({ NSNumber(value: $0) }) ?? (value as? Double).map({ NSNumber(value: $0) }) {
+            let ms = n.doubleValue
+            guard ms.isFinite, abs(ms) <= 8.64e15, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+            return Date(timeIntervalSince1970: ms.rounded(.towardZero) / 1000)
+        }
         guard let str = value as? String else { return nil }
         // Full datetime with timezone — ISO8601 handles this correctly
         let iso = ISO8601DateFormatter()

@@ -139,7 +139,7 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
         guard let coordinator = navigationController.transitionCoordinator, coordinator.isAnimated,
               let from = coordinator.viewController(forKey: .from),
               !Self.hidesTabBar(at: viewController, in: navigationController),
-              from !== viewController, from.hidesBottomBarWhenPushed || Self.hidesTabBar(at: from, in: navigationController)
+              from !== viewController, from.app8OwnHidesBottomBar || Self.hidesTabBar(at: from, in: navigationController)
         else { return }
         let bar = tabBar
         let offscreen = CGAffineTransform(translationX: 0, y: Self.tabBarSlideDistance(bar, in: view))
@@ -165,12 +165,13 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
         return max(bar.bounds.height, container.bounds.maxY - frame.minY) + 1
     }
 
-    /// UIKit's rule: the bar is hidden while any screen pushed above the root,
-    /// up to and including `viewController`, sets `hidesBottomBarWhenPushed`.
+    /// Whether the bar is hidden with `viewController` on top: its own
+    /// `hidesTabBar` (0.7.27; before, as UIKit, any screen pushed above the
+    /// root up to it). A tab's root always shows the bar.
     static func hidesTabBar(at viewController: UIViewController, in navigationController: UINavigationController) -> Bool {
         let stack = navigationController.viewControllers
-        guard let index = stack.firstIndex(where: { $0 === viewController }) else { return false }
-        return stack[..<(index + 1)].dropFirst().contains { $0.hidesBottomBarWhenPushed || $0.app8HidesTabBar }
+        guard let index = stack.firstIndex(where: { $0 === viewController }), index > 0 else { return false }
+        return viewController.app8OwnHidesBottomBar || viewController.app8HidesTabBar
     }
 
     func navigationController(
@@ -704,12 +705,12 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
         for nav in tabNavigationControllers.values {
             if let nav = nav as? App8NavigationController {
                 nav.willAddViewController = { vc in
-                    guard vc.hidesBottomBarWhenPushed else { return }
+                    guard vc.app8OwnHidesBottomBar else { return }
                     vc.app8HidesTabBar = true
                     vc.hidesBottomBarWhenPushed = false
                 }
             }
-            for vc in nav.viewControllers where vc.hidesBottomBarWhenPushed {
+            for vc in nav.viewControllers where vc.app8OwnHidesBottomBar {
                 vc.app8HidesTabBar = true
                 vc.hidesBottomBarWhenPushed = false
             }

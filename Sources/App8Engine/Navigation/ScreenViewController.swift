@@ -113,6 +113,21 @@ final class ScreenViewController: BaseViewController {
 
     override func systemBarBottomInset() -> CGFloat { tabStripeInset }
 
+    /// This screen's own `hidesTabBar` (components/screen.md). UIKit hides the
+    /// bar while any screen in the stack asks for it, so a screen without it
+    /// pushed after one with it kept the bar hidden: the value is reported only
+    /// while this screen is the top one (0.7.27), so each screen's own value counts.
+    private(set) var ownHidesTabBar = false
+
+    override var hidesBottomBarWhenPushed: Bool {
+        get {
+            guard ownHidesTabBar else { return false }
+            guard let nav = navigationController else { return true }
+            return nav.topViewController === self
+        }
+        set { ownHidesTabBar = newValue }
+    }
+
     // MARK: - Init
 
     init(
@@ -1039,5 +1054,12 @@ extension ScreenViewController: UISearchResultsUpdating, UISearchBarDelegate, UI
 
     private func runSearchCancel() {
         navigationBarConfig?.search?.onCancel?.forEach { actionHandler?($0) }
+    }
+}
+
+extension UIViewController {
+    /// The screen's own `hidesTabBar`, whether or not it is the top one.
+    var app8OwnHidesBottomBar: Bool {
+        (self as? ScreenViewController)?.ownHidesTabBar ?? hidesBottomBarWhenPushed
     }
 }
