@@ -41,8 +41,12 @@ final class App8InteractiveTransitionDriver: UIPercentDrivenInteractiveTransitio
     }
 
     /// Attach a full-view pan recognizer to the dismissing view (modal dismiss).
+    /// True while the presented screen keeps the modal open (swipeToDismiss false).
+    var isDismissBlocked: (() -> Bool)?
+
     func attach(to view: UIView) {
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.delegate = self
         view.addGestureRecognizer(pan)
         self.pan = pan
         self.trackedView = view
@@ -88,6 +92,7 @@ final class App8InteractiveTransitionDriver: UIPercentDrivenInteractiveTransitio
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === self.pan, isDismissBlocked?() == true { return false }
         guard gestureRecognizer === dismissPan, let pan = dismissPan else { return true }
         return dismissShouldBegin?(pan) ?? true
     }

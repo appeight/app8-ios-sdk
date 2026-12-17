@@ -484,6 +484,11 @@ extension App8Service: ComponentRenderer, ComponentService {
 
         root.statusBarSetting = entity.content.statusBar
         root.ownTransition = entity.content.transition?.screenOrNil?.inlineOrNil
+        if let expr = entity.content.swipeToDismiss {
+            // Followed while the sheet is open (an unsaved draft: "{{draft == saved}}").
+            root.swipeToDismiss = { [weak viewModel] in viewModel?.resolvePropertyToBool(expr) ?? true }
+            root.swipeToDismissChanges = viewModel.variablesChanged.map { _ in () }.eraseToAnyPublisher()
+        }
         root.routeActionRunner = { [weak viewModel] action, scope in viewModel?.executeAction(action, context: scope) }
         // Trigger viewDidLoad, which sets up rootContainerView.
         _ = root.view

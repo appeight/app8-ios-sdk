@@ -27,6 +27,26 @@ final class ScreenViewController: BaseViewController {
     let allowsSwipeBack: Bool
     /// The screen's own `transition` (navigation.md): used when the action that pushes it names none.
     var ownTransition: DSL.Model.ScreenTransition.Inline?
+
+    /// DSL `swipeToDismiss` (screen.md, 0.7.27): whether a sheet showing this
+    /// screen in front may be swiped away. Nil: yes.
+    var swipeToDismiss: (() -> Bool)?
+    /// When `swipeToDismiss` may have changed (the screen's variables).
+    var swipeToDismissChanges: AnyPublisher<Void, Never>? {
+        didSet {
+            swipeToDismissCancellable = swipeToDismissChanges?.receive(on: DispatchQueue.main).sink { [weak self] in self?.applySwipeToDismiss() }
+        }
+    }
+    private var swipeToDismissCancellable: AnyCancellable?
+
+    /// The front screen's value counts: it sets `isModalInPresentation` on what
+    /// was presented, and the sized-sheet and custom-transition gestures and the
+    /// dimming tap read it there (`ModalDismissBlock`).
+    func applySwipeToDismiss() {
+        var up = parent
+        while let x = up, !(x is ModalViewController) { up = x.parent }
+        (up as? ModalViewController)?.updateSwipeToDismiss()
+    }
     /// DSL `userInterfaceStyle`: this screen's own light/dark, over the app's.
     /// `nil` follows the app (`App8Appearance`, then the app default, then the system).
     let screenUserInterfaceStyle: UIUserInterfaceStyle?
@@ -243,6 +263,7 @@ final class ScreenViewController: BaseViewController {
         applyInterfaceStyleToChrome()
         pulseClock()
         NativeVisibility.evaluateNow() // a presented screen covers the one below now
+        applySwipeToDismiss()
     }
 
     /// `now()` / `today()` re-evaluate when the screen appears.
@@ -254,6 +275,8 @@ final class ScreenViewController: BaseViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        // Again once presented: a sheet's first screen may appear before it is presented.
+        applySwipeToDismiss()
         isOnScreen = !rendersOffscreen
         NativeVisibility.evaluateNow()
         autoFocusSearchIfNeeded()

@@ -60,6 +60,11 @@ extension DSL.Model.Component {
         /// screen non-dismissable by swipe — e.g. a forward-only onboarding step.
         let swipeBackEnabled: Bool?
 
+        /// `false` (or an expression that is false) keeps a sheet showing this
+        /// screen open when the person swipes it down (screen.md, 0.7.27):
+        /// `isModalInPresentation`. Absent: true.
+        let swipeToDismiss: String?
+
         /// Light or dark for this screen only (for screens only): UIKit's
         /// `overrideUserInterfaceStyle` on the screen, its navigation bar,
         /// status bar and what it presents. Absent (or an unknown value) follows
@@ -115,6 +120,7 @@ extension DSL.Model.Component {
             case transition
             case hidesTabBar
             case swipeBackEnabled
+            case swipeToDismiss
             case userInterfaceStyle
             case statusBar
             case dismissKeyboardOnTap
@@ -196,6 +202,7 @@ extension DSL.Model.Component {
             transition       = try c.decodeIfPresent(M.ComponentTransition.self, forKey: .transition)
             hidesTabBar      = try c.decodeIfPresent(Bool.self, forKey: .hidesTabBar)
             swipeBackEnabled = try c.decodeIfPresent(Bool.self, forKey: .swipeBackEnabled)
+            swipeToDismiss = (try? c.decodeScalarOrExpressionIfPresent(forKey: .swipeToDismiss)) ?? nil
             // Lenient: an unknown value or type is ignored, never fails the screen.
             userInterfaceStyle = (try? c.decodeIfPresent(String.self, forKey: .userInterfaceStyle))
                 .flatMap { $0 }

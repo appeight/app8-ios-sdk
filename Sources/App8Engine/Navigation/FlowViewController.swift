@@ -372,6 +372,8 @@ final class FlowViewController: UIViewController, UIAdaptivePresentationControll
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         modals.append(modalVC)
+        // Its first screen may hold it open (swipeToDismiss), from the start.
+        modalVC.updateSwipeToDismiss()
         modalVC.onDidDismiss = { [weak self, weak modalVC] in
             // Covers dismissals that bypass `dismissModal` (e.g. the zoom
             // transition's interactive dismiss).
