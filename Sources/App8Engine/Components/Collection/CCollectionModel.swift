@@ -149,7 +149,16 @@ extension DSL.Model.Component.Collection {
         let lineAlignment: String?
 
         // Grid specific
-        let columns: Int?
+        /// A number, or (masonry, 0.7.27) an expression worked out on every layout pass.
+        let columnsValue: ColumnCount?
+        var columns: Int? { columnsValue?.count }
+
+        /// `masonry` (0.7.27): what the shortest column counts (collections.md, "Masonry").
+        let balance: Balance?
+        /// `masonry` (0.7.27): a lone item one column wide, or as wide as the list.
+        let singleItem: SingleItem?
+        /// `itemHeight: "tallest"` (0.7.27): where a shorter item sits in its section.
+        let itemAlignment: ItemAlignment?
         let minItemWidth: CGFloat?
         let rows: Int?
 
@@ -163,6 +172,8 @@ extension DSL.Model.Component.Collection {
         var itemWidthFill: Bool { itemWidthValue?.isFill == true }
         var itemWidthAuto: Bool { if case .auto = itemWidthValue { return true }; return false }
         var itemHeightFill: Bool { itemHeightValue?.isFill == true }
+        /// `itemHeight: "tallest"` (0.7.27): the section as tall as its tallest item.
+        var itemHeightTallest: Bool { if case .tallest = itemHeightValue { return true }; return false }
         let aspectRatio: CGFloat?
         let estimatedItemHeight: CGFloat?
         /// Estimated width for self-sizing horizontal cells. When set, cells determine their own width.
@@ -180,7 +191,9 @@ extension DSL.Model.Component.Collection {
         let currentPageVariable: String?  // Plain variable name (e.g. "currentPage") to update with current page index
 
         private enum CodingKeys: String, CodingKey {
-            case type, itemSpacing, lineSpacing, lineAlignment, contentInsets, background, columns, minItemWidth, rows
+            case type, itemSpacing, lineSpacing, lineAlignment, contentInsets, background, minItemWidth, rows
+            case columnsValue = "columns"
+            case balance, singleItem, itemAlignment
             case itemWidthValue = "itemWidth"
             case itemHeightValue = "itemHeight"
             case aspectRatio, estimatedItemHeight, estimatedItemWidth, separatorStyle, pagingEnabled
@@ -193,6 +206,8 @@ extension DSL.Model.Component.Collection {
             case fill
             /// `itemWidth: "auto"`: as wide as the content (self-sizing, hugging). Since 0.7.9.
             case auto
+            /// `itemHeight: "tallest"` on a horizontal list (0.7.27).
+            case tallest
 
             var points: CGFloat? { if case .points(let p) = self { return p }; return nil }
             var isFill: Bool { if case .fill = self { return true }; return false }
@@ -203,6 +218,7 @@ extension DSL.Model.Component.Collection {
                 let s = try c.decode(String.self).trimmingCharacters(in: .whitespaces)
                 if s == "fill" { self = .fill; return }
                 if s == "auto" { self = .auto; return }
+                if s == "tallest" { self = .tallest; return }
                 if let n = Double(s) { self = .points(CGFloat(n)); return }
                 throw DecodingError.dataCorruptedError(in: c, debugDescription: "Expected a number, \"fill\" or \"auto\", got \"\(s)\"")
             }
@@ -212,6 +228,37 @@ extension DSL.Model.Component.Collection {
             case vertical, horizontal, grid
             /// Items as wide as their content, wrapped into lines. Since 0.7.25.
             case flow
+            /// Columns, each item at its natural height in the shortest one. Since 0.7.27.
+            case masonry
+        }
+
+        /// A column count: a number, or an expression (`"{{wide ? 3 : 2}}"`).
+        enum ColumnCount: Decodable, Sendable {
+            case number(Int)
+            case expression(String)
+
+            var count: Int? { if case .number(let n) = self { return n }; return nil }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.singleValueContainer()
+                if let n = try? c.decode(Double.self) { self = .number(Int(n)); return }
+                self = .expression(try c.decode(String.self))
+            }
+        }
+
+        enum Balance: String, SafeEnumCodable, Sendable {
+            case height, items, unknown
+            static var unknownCase: Self { .unknown }
+        }
+
+        enum SingleItem: String, SafeEnumCodable, Sendable {
+            case column, fill, unknown
+            static var unknownCase: Self { .unknown }
+        }
+
+        enum ItemAlignment: String, SafeEnumCodable, Sendable {
+            case top, center, bottom, stretch, unknown
+            static var unknownCase: Self { .unknown }
         }
 
         enum SeparatorStyle: String, Decodable, Sendable {

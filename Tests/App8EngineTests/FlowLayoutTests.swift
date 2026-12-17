@@ -267,7 +267,7 @@ final class FlowLayoutTests: XCTestCase {
         var warnings: [String] = []
         let json = #"""
         { "type": "collection", "id": "c", "content": {
-            "properties": { "data": "{{items}}", "layout": { "type": "masonry", "itemSpacing": 8, "lineAlignment": "center" } },
+            "properties": { "data": "{{items}}", "layout": { "type": "spiral", "itemSpacing": 8, "lineAlignment": "center" } },
             "template": { "type": "label", "content": { "properties": { "text": "{{item}}" } } } } }
         """#
         let component = try LenientDocumentDecoding.decode(DSL.Model.Component.Any.self, from: Data(json.utf8),

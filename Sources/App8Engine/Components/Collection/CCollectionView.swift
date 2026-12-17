@@ -355,7 +355,153 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             return createGridLayout(config: layoutConfig)
         case .flow:
             return createFlowLayout(config: layoutConfig)
+        case .masonry:
+            return createMasonryLayout(config: layoutConfig)
         }
+    }
+
+    // MARK: - Masonry (collections.md, "Masonry")
+
+    /// One compositional section per data section, each a custom group with
+    /// the items where `MasonryPlacement` puts them, from their natural
+    /// heights (by item identity, as the self-sizing grid; measured off
+    /// screen the first time).
+    private func createMasonryLayout(config: DSL.Model.Component.Collection.Layout) -> UICollectionViewCompositionalLayout {
+        cellsSelfSizeWidth = false
+        return SlidingCompositionalLayout { [weak self] sectionIndex, environment in
+            let insets = config.contentInsets
+            let line = environment.container.effectiveContentSize.width - (insets?.left ?? 0) - (insets?.right ?? 0)
+            let section = self?.masonrySection(config: config, sectionIndex: sectionIndex, lineWidth: line)
+                ?? NSCollectionLayoutSection(group: .vertical(
+                    layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(1)),
+                    subitems: [.init(layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(1)))]))
+            // Top is the collection view's contentInset, as in the other layouts.
+            section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: insets?.left ?? 0, bottom: insets?.bottom ?? 0, trailing: insets?.right ?? 0)
+            self?.addSectionHeader(to: section, sectionIndex: sectionIndex)
+            return section
+        }
+    }
+
+    /// `columns`: a number, or an expression worked out now (2 when it gives none).
+    func resolvedColumns(_ config: DSL.Model.Component.Collection.Layout) -> Int {
+        switch config.columnsValue {
+        case .number(let n): return max(1, n)
+        case .expression(let e): return max(1, Int(viewModel?.resolvePropertyToFloat(e) ?? 2))
+        case nil: return 2
+        }
+    }
+
+    private func masonrySection(
+        config: DSL.Model.Component.Collection.Layout,
+        sectionIndex: Int,
+        lineWidth: CGFloat
+    ) -> NSCollectionLayoutSection? {
+        let count = sections[safe: sectionIndex]?.items.count ?? 0
+        guard count > 0, lineWidth > 0 else { return nil }
+        let estimate = config.estimatedItemHeight ?? 100
+        let placed = MasonryPlacement.place(
+            count: count,
+            lineWidth: lineWidth,
+            columns: resolvedColumns(config),
+            itemSpacing: config.itemSpacing ?? 0,
+            lineSpacing: config.lineSpacing ?? 0,
+            byItems: config.balance == .items,
+            fillSingle: config.singleItem == .fill,
+            scale: max(traitCollection.displayScale, window?.screen.scale ?? 1, 1)
+        ) { [weak self] item, width in
+            self?.naturalHeight(at: IndexPath(item: item, section: sectionIndex), width: width) ?? estimate
+        }
+        let frames = placed.frames
+        let group = NSCollectionLayoutGroup.custom(
+            layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(max(1, placed.height)))
+        ) { _ in frames.map { NSCollectionLayoutGroupCustomItem(frame: $0) } }
+        return NSCollectionLayoutSection(group: group)
+    }
+
+    /// The item's natural height at `width`: from the height cache (by
+    /// identity), else measured now with an off-screen cell.
+    private func naturalHeight(at indexPath: IndexPath, width: CGFloat) -> CGFloat? {
+        gridSectionWidths[indexPath.section] = width
+        guard let key = gridHeightKey(at: indexPath) else { return nil }
+        if let known = gridNaturalHeights[key] { return known }
+        guard let viewModel,
+              let item = sections[safe: indexPath.section]?.items[safe: indexPath.item],
+              let template = viewModel.resolveTemplate(for: item) else { return nil }
+        // A new cell for each item: a cell configured again for another item
+        // binds its text a main-queue hop later, too late for this measure.
+        let cell = CCollectionCell(frame: CGRect(x: 0, y: 0, width: width, height: 100))
+        cell.isHidden = true
+        cell.isUserInteractionEnabled = false
+        // Inside the collection view, as a shown cell is: its labels wrap against the same ancestors.
+        collectionView.insertSubview(cell, at: 0)
+        defer { cell.removeFromSuperview() }
+        cell.configure(
+            template: template,
+            variableStore: viewModel.createCellVariableStore(for: item),
+            service: viewModel.service,
+            parentPath: viewModel.componentPath + ".sizing[\(template.id)]"
+        )
+        cell.applyBoundValuesNow()
+        let natural = cell.measureNaturalHeight(width: width)
+        gridNaturalHeights[key] = natural
+        return natural
+    }
+
+    /// Whether `section` lays out as masonry (the collection's layout, or its section layout).
+    private func isMasonry(section: Int) -> Bool {
+        guard let props = viewModel?.component.properties else { return false }
+        if props.layout?.type == .masonry { return true }
+        guard props.layout?.type == nil || props.layout?.type == .vertical else { return false }
+        return (sections[safe: section]?.entry(in: props.sectionLayouts) ?? props.defaultSectionLayout)?.type == .masonry
+    }
+
+    /// A shown masonry or tallest-row cell measured `natural` at `width`: a
+    /// new height relays the section out (once per main-queue turn).
+    private func noteMeasuredHeight(at indexPath: IndexPath, natural: CGFloat, width: CGFloat) {
+        guard let key = gridHeightKey(at: indexPath) else { return }
+        if let known = gridNaturalHeights[key], abs(known - natural) <= 0.5 { return }
+        gridNaturalHeights[key] = natural
+        scheduleGridLayoutRebuild()
+    }
+
+    // MARK: - Tallest item (collections.md, "Tallest item")
+
+    /// The tallest natural height a horizontal section has shown, by section
+    /// id: it grows when a page brings a taller item, never shrinks.
+    private var tallestHeights: [String: CGFloat] = [:]
+
+    /// A top-level horizontal list with `itemHeight: "tallest"` and no height
+    /// of its own is as tall as its tallest item plus the top and bottom insets.
+    private var tallestIntrinsicHeight: CGFloat?
+
+    private func setTallestIntrinsicHeight(_ height: CGFloat) {
+        guard tallestIntrinsicHeight.map({ abs($0 - height) > 0.5 }) ?? true else { return }
+        tallestIntrinsicHeight = height
+        DispatchQueue.main.async { [weak self] in self?.invalidateIntrinsicContentSize() }
+    }
+
+    override var intrinsicContentSize: CGSize {
+        guard let tallestIntrinsicHeight else { return super.intrinsicContentSize }
+        return CGSize(width: UIView.noIntrinsicMetric, height: tallestIntrinsicHeight)
+    }
+
+    /// Where a shorter item sits in its cell, for a section with `itemHeight: "tallest"`.
+    private func tallestAlignment(section: Int) -> DSL.Model.Component.Collection.Layout.ItemAlignment? {
+        guard let props = viewModel?.component.properties else { return nil }
+        let config = props.layout?.type == .horizontal ? props.layout : sectionLayout(at: section)
+        guard let config, config.type == .horizontal, config.itemHeightTallest else { return nil }
+        return config.itemAlignment ?? .top
+    }
+
+    /// The section's height for `itemHeight: "tallest"`: every loaded item measured at `width`.
+    private func tallestHeight(section: Int, width: CGFloat, fallback: CGFloat) -> CGFloat {
+        guard let s = sections[safe: section], !s.items.isEmpty else { return fallback }
+        var tallest = tallestHeights[s.id] ?? 0
+        for item in s.items.indices {
+            if let h = naturalHeight(at: IndexPath(item: item, section: section), width: width) { tallest = max(tallest, h) }
+        }
+        tallestHeights[s.id] = tallest
+        return tallest > 0 ? tallest : fallback
     }
 
     // MARK: - Flow (collections.md, "Flow")
@@ -661,6 +807,28 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     }
 
     private func createHorizontalLayout(config: DSL.Model.Component.Collection.Layout) -> UICollectionViewCompositionalLayout {
+        if config.itemHeightTallest {
+            // As tall as the tallest loaded item (collections.md, "Tallest item"): rebuilt from the measured heights.
+            cellsSelfSizeWidth = config.itemWidth == nil && (config.itemWidthAuto || config.estimatedItemWidth != nil)
+            let layoutConfiguration = UICollectionViewCompositionalLayoutConfiguration()
+            layoutConfiguration.scrollDirection = .horizontal
+            return UICollectionViewCompositionalLayout(sectionProvider: { [weak self] sectionIndex, environment in
+                guard let self else { return nil }
+                let insets = config.contentInsets
+                let line = environment.container.effectiveContentSize.width - (insets?.left ?? 0) - (insets?.right ?? 0)
+                let width = config.itemWidth ?? (self.cellsSelfSizeWidth ? (config.estimatedItemWidth ?? 80) : line)
+                let height = self.tallestHeight(section: sectionIndex, width: width, fallback: config.estimatedItemHeight ?? 100)
+                self.setTallestIntrinsicHeight(height + (insets?.top ?? 0) + (insets?.bottom ?? 0))
+                let widthDimension: NSCollectionLayoutDimension = config.itemWidth.map { .absolute($0) }
+                    ?? (self.cellsSelfSizeWidth ? .estimated(config.estimatedItemWidth ?? 80) : .absolute(line))
+                let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: widthDimension, heightDimension: .absolute(height)))
+                let group = NSCollectionLayoutGroup.horizontal(layoutSize: .init(widthDimension: widthDimension, heightDimension: .absolute(height)), subitems: [item])
+                let section = NSCollectionLayoutSection(group: group)
+                section.interGroupSpacing = config.itemSpacing ?? 0
+                section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: insets?.left ?? 0, bottom: insets?.bottom ?? 0, trailing: insets?.right ?? 0)
+                return section
+            }, configuration: layoutConfiguration)
+        }
         let itemHeight = config.itemHeight ?? 100
 
         // Item width: absolute (fixed), estimated (self-sizing from data), or full width
@@ -1339,6 +1507,13 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             case .grid:
                 section = self.buildGridSection(config: effectiveLayout!, sectionIndex: sectionIndex)
                 gridOuterSpacing = (effectiveLayout?.itemSpacing ?? 0) / 2
+            case .masonry:
+                let insets = effectiveLayout?.contentInsets
+                let line = environment.container.effectiveContentSize.width - (insets?.left ?? 0) - (insets?.right ?? 0)
+                section = self.masonrySection(config: effectiveLayout!, sectionIndex: sectionIndex, lineWidth: line)
+                    ?? NSCollectionLayoutSection(group: .vertical(
+                        layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(1)),
+                        subitems: [.init(layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(1)))]))
             default:
                 if effectiveLayout?.itemHeight == nil,
                    let rows = self.selfSizingRowsSection(
@@ -1427,7 +1602,13 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
         } else {
             width = .absolute(itemWidth ?? 120)
         }
-        let resolvedHeight = itemHeight ?? 160
+        var resolvedHeight = itemHeight ?? 160
+        if itemHeight == nil, config.itemHeightTallest {
+            // As tall as the tallest loaded item (collections.md, "Tallest item").
+            let line = collectionView.bounds.width - (config.contentInsets?.left ?? 0) - (config.contentInsets?.right ?? 0)
+            let measureWidth = itemWidth ?? (config.itemWidthFill ? line : config.estimatedItemWidth ?? 120)
+            resolvedHeight = tallestHeight(section: sectionIndex, width: measureWidth, fallback: config.estimatedItemHeight ?? 160)
+        }
 
         let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: width, heightDimension: .absolute(resolvedHeight)))
 
@@ -1689,7 +1870,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
                     let layoutConfig = self.viewModel?.component.properties.layout
                     let itemCount = newSections.reduce(0) { $0 + $1.items.count }
                     let estimatedItemHeight: CGFloat = layoutConfig?.itemHeight ?? layoutConfig?.estimatedItemHeight ?? 44
-                    let isGrid = layoutConfig?.type == .grid
+                    let isGrid = layoutConfig?.type == .grid || layoutConfig?.type == .masonry
                     let isFlow = layoutConfig?.type == .flow
                     // A grid stacks rows of `columns` items, separated by `lineSpacing`;
                     // a flow as many lines as its estimated item widths fill.
@@ -2127,6 +2308,8 @@ extension CCollectionView: UICollectionViewDataSource {
                 fixedHeight: viewModel.component.properties.layout?.itemHeight
             )
             : nil
+        cell.rowAlignment = tallestAlignment(section: indexPath.section)
+        cell.rowItemHeight = cell.rowAlignment == nil ? nil : gridHeightKey(at: indexPath).flatMap { gridNaturalHeights[$0] }
         cell.gridRowHeight = selfSizingGridColumns(inSection: indexPath.section) != nil
             ? { [weak self] indexPath, natural, width in self?.gridRowHeight(at: indexPath, natural: natural, width: width) ?? natural }
             : nil
@@ -2181,6 +2364,8 @@ extension CCollectionView: UICollectionViewDataSource {
                 self.remeasureOnWindow = true
                 return
             }
+            // Masonry places items at fixed frames from their measured heights: check the shown cell.
+            if self.isMasonry(section: indexPath.section) { return self.remeasure(cell) }
             guard cell.needsRemeasure() else { return }
             self.remeasure(cell)
         }
@@ -2201,7 +2386,7 @@ extension CCollectionView: UICollectionViewDataSource {
         case .vertical, .none:
             // createMixedSectionsLayout: sectionLayouts[key] → defaultSectionLayout.
             config = sections[safe: section]?.entry(in: props.sectionLayouts) ?? props.defaultSectionLayout
-        case .horizontal, .flow:
+        case .horizontal, .flow, .masonry:
             config = nil
         }
         if props.layout?.type == nil || props.layout?.type == .vertical, usesMixedSectionsLayout,
@@ -2309,6 +2494,9 @@ extension CCollectionView: UICollectionViewDataSource {
         if let cell = cell as? CCollectionCell, selfSizingGridColumns(inSection: indexPath.section) != nil {
             let width = cell.bounds.width
             _ = gridRowHeight(at: indexPath, natural: cell.measureNaturalHeight(width: width), width: width)
+        } else if let cell = cell as? CCollectionCell, isMasonry(section: indexPath.section) {
+            let width = cell.bounds.width
+            noteMeasuredHeight(at: indexPath, natural: cell.measureNaturalHeight(width: width), width: width)
         } else {
             scheduleRemeasure([indexPath])
         }
