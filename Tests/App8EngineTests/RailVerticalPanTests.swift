@@ -36,17 +36,22 @@ final class RailVerticalPanTests: XCTestCase {
             let w = 130 * width / 402
             let harness = RenderHarness(size: CGSize(width: width, height: 800))
             _ = try harness.render("""
-            { "type": "view", "id": "root", "content": { "children": [
+            { "type": "view", "id": "root", "content": {
+              "variables": { "items": { "type": "array", "initialValue": [1, 2, 3, 4, 5, 6, 7, 8] } },
+              "layout": { "width": \(width), "height": 800 },
+              "children": [
               { "type": "collection", "id": "rail", "content": {
-                "layout": { "top": 100, "leading": 0, "trailing": 0, "height": \(h) },
-                "properties": { "data": [1, 2, 3, 4, 5, 6, 7, 8],
+                "layout": { "top": 100, "leading": 0, "width": \(width), "height": \(h) },
+                "properties": { "data": "{{items}}",
                   "layout": { "type": "horizontal", "itemWidth": \(w), "itemHeight": \(h), "itemSpacing": 10,
                               "contentInsets": { "left": 25, "right": 25 } } },
-                "template": { "type": "view", "id": "card", "content": { "layout": {} } } } }
+                "template": { "type": "view", "id": "card", "content": { "layout": { "width": \(w), "height": \(h) } } } } }
             ] } }
             """)
-            for _ in 0..<3 { harness.drain(0.1); harness.window?.layoutIfNeeded() }
+            harness.drain()
             let list = try XCTUnwrap(harness.find(App8CollectionView.self))
+            list.layoutIfNeeded(); harness.drain(0.05)
+            list.superview?.setNeedsLayout(); list.superview?.layoutIfNeeded()
             let scrollers = list.subviews.compactMap { $0 as? UIScrollView }
             XCTAssertFalse(scrollers.isEmpty, "width \(width): an orthogonal scroll view")
             for scroller in scrollers {
@@ -64,16 +69,21 @@ final class RailVerticalPanTests: XCTestCase {
             let harness = RenderHarness()
             let interaction = clips.map { #", "interaction": { "clipsToBounds": "\#($0)" }"# } ?? ""
             _ = try harness.render("""
-            { "type": "view", "id": "root", "content": { "children": [
+            { "type": "view", "id": "root", "content": {
+              "variables": { "items": { "type": "array", "initialValue": [1, 2, 3, 4, 5, 6] } },
+              "layout": { "width": 390, "height": 800 },
+              "children": [
               { "type": "collection", "id": "rail", "content": {
-                "layout": { "top": 100, "leading": 0, "trailing": 0, "height": 120 }\(interaction),
-                "properties": { "data": [1, 2, 3, 4, 5, 6],
+                "layout": { "top": 100, "leading": 0, "width": 390, "height": 120 }\(interaction),
+                "properties": { "data": "{{items}}",
                   "layout": { "type": "horizontal", "itemWidth": 100, "itemHeight": 100, "itemSpacing": 10 } },
-                "template": { "type": "view", "id": "card", "content": { "layout": {} } } } }
+                "template": { "type": "view", "id": "card", "content": { "layout": { "width": 100, "height": 100 } } } } }
             ] } }
             """)
-            for _ in 0..<3 { harness.drain(0.1); harness.window?.layoutIfNeeded() }
+            harness.drain()
             let list = try XCTUnwrap(harness.find(App8CollectionView.self))
+            list.layoutIfNeeded(); harness.drain(0.05)
+            list.superview?.setNeedsLayout(); list.superview?.layoutIfNeeded()
             let scrollers = list.subviews.compactMap { $0 as? UIScrollView }
             XCTAssertFalse(scrollers.isEmpty)
             XCTAssertEqual(list.clipsToBounds, clips == nil)

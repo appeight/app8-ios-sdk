@@ -25,8 +25,12 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             self?.frameHeightDidChange(from: previous, to: height)
         }
         cv.onSizeChange = { [weak self] in self?.applyPendingPlacements() }
+        madeCollectionView = cv
         return cv
     }()
+    /// `collectionView` once made: the layout is made inside its initializer, so reading
+    /// `collectionView` there would make it again.
+    private weak var madeCollectionView: App8CollectionView?
 
     private lazy var refreshControl: UIRefreshControl = {
         let rc = UIRefreshControl()
@@ -545,9 +549,11 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
 
     /// The height a horizontal collection's items scroll in, once it is laid out.
     private func horizontalRoom(_ config: DSL.Model.Component.Collection.Layout) -> CGFloat? {
-        let h = collectionView.bounds.height
+        // Bounds and the insets set here only (no adjustment pass while the layout is made).
+        guard let made = madeCollectionView else { return nil }
+        let h = made.bounds.height
         guard h > 0 else { return nil }
-        let inset = collectionView.adjustedContentInset
+        let inset = made.contentInset
         return h - inset.top - inset.bottom - (config.contentInsets?.bottom ?? 0)
     }
 

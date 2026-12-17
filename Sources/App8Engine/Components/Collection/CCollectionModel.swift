@@ -430,6 +430,9 @@ struct CollectionContent: DSL.Model.Component.EntityContent, DSL.Model.StatefulC
 
     /// `properties.isHidden`.
     let hiddenFlag: String?
+    /// `interaction` (components.md): read for collections too since 0.7.27; before, a
+    /// collection ignored it (enabled, clipsToBounds, zIndex).
+    let interaction: DSL.Model.Interaction?
     let hiddenAnimation: DSL.Model.Animation?
 
     // Event triggers
@@ -457,6 +460,7 @@ struct CollectionContent: DSL.Model.Component.EntityContent, DSL.Model.StatefulC
     enum CodingKeys: String, CodingKey {
         case properties, style, layout, actions, analytics, defaultStateName, states, triggers, variables, navigationBar, onEvent
         case template, templates, emptyState, loadingState, errorState, defaultSectionHeader, sectionHeaders, children
+        case interaction
     }
 
     init(from decoder: Decoder) throws {
@@ -465,6 +469,7 @@ struct CollectionContent: DSL.Model.Component.EntityContent, DSL.Model.StatefulC
         properties = try c.decode(Properties.self, forKey: .properties)
         hiddenFlag = HiddenFlagDecoding.decode(from: c, propertiesKey: .properties)
         hiddenAnimation = HiddenFlagDecoding.decodeAnimation(from: c, propertiesKey: .properties)
+        interaction = try? c.decodeIfPresent(DSL.Model.Interaction.self, forKey: .interaction)
         style = try c.decodeIfPresent(Style.self, forKey: .style)
         layout = try c.decodeIfPresent(DSL.Model.Layout.self, forKey: .layout)
         // The collection layout (`type: vertical|horizontal|grid`, spacing, item
