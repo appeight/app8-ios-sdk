@@ -89,12 +89,26 @@ final class ScreenViewController: BaseViewController {
     /// content colour; the engine's containers forward to the top screen
     /// (`childForStatusBarStyle`).
     override var preferredStatusBarStyle: UIStatusBarStyle {
+        switch statusBarSetting {
+        case "light": return .lightContent
+        case "dark": return .darkContent
+        default: break
+        }
         switch screenUserInterfaceStyle {
         case .dark: return .lightContent
         case .light: return .darkContent
         default: return super.preferredStatusBarStyle
         }
     }
+
+    /// `statusBar` (components/screen.md, 0.7.27): "light" and "dark" pick the
+    /// content colour, "hidden" hides the bar; it changes along the transition
+    /// (`applyInterfaceStyleToChrome`), faded.
+    var statusBarSetting: String?
+
+    override var prefersStatusBarHidden: Bool { statusBarSetting == "hidden" }
+
+    override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation { .fade }
 
     override func baseAdditionalBottomInset() -> CGFloat {
         (additionalSafeAreaInsetsConfig?.bottom ?? 0) + (bottomBar?.safeAreaContribution ?? 0) + tabStripeInset

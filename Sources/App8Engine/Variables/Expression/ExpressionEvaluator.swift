@@ -29,7 +29,9 @@ public final class ExpressionEvaluator {
         // Locale week (0.7.16)
         "startOfWeek", "weekdayIndex",
         // Regions (0.7.27)
-        "regionName", "regionFlag"
+        "regionName", "regionFlag",
+        // JSON text (0.7.27)
+        "parseJSON"
     ])
 
     public init() {}
@@ -858,6 +860,17 @@ public final class ExpressionEvaluator {
             guard Self.isRegionCode(code) else { return "" }
             if name == "regionFlag" { return Self.flag(code) }
             return locale.localizedString(forRegionCode: code) ?? code
+
+        case "parseJSON":
+            // The value a JSON text holds (variables.md, parseJSON), nil when the
+            // argument is no text or no JSON. Plain data: strings in it are never
+            // evaluated as expressions.
+            guard arguments.count == 1 else {
+                throw ExpressionError.parseError("parseJSON() expects 1 argument")
+            }
+            guard let text = try evaluate(arguments[0], context: context) as? String,
+                  let data = text.data(using: .utf8) else { return nil }
+            return try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
 
         case "startOfWeek", "weekdayIndex":
             // The week of `date` in the device time zone, starting on the

@@ -214,6 +214,7 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
 
     /// The selected tab's top screen decides the status bar style.
     override var childForStatusBarStyle: UIViewController? { selectedViewController }
+    override var childForStatusBarHidden: UIViewController? { selectedViewController }
 
     override func viewDidLoad() {
         super.viewDidLoad()

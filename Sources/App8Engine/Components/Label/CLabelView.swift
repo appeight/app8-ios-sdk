@@ -731,7 +731,8 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
                 scale: span.scale.map { CGFloat($0) }.flatMap { $0.isFinite && $0 >= 0 ? min($0, 100) : nil } ?? 1,
                 color: viewModel?.resolveColor(span.color),
                 weight: span.weight.map { UIFont.symbolWeight(nearest: $0.uiFontWeight.rawValue) },
-                spacing: span.spacing.map { CGFloat($0) }.flatMap { $0.isFinite ? max(-1, min($0, 10)) : nil } ?? InlineSymbols.defaultSpacing
+                spacing: span.spacing.map { CGFloat($0) }.flatMap { $0.isFinite ? max(-1, min($0, 10)) : nil } ?? InlineSymbols.defaultSpacing,
+                baseline: span.align == .baseline
             )
         }
         guard !symbols.isEmpty else { return }
@@ -798,6 +799,7 @@ class CLabelView: App8BaseView<DSL.Model.Component.Label.C>, CViewProtocol {
 
         label.font = textModel.resolveUIFont()
         baseFont = label.font
+        DSL.Model.Style.GlyphShadow.apply(textModel.shadow?.layer, to: label.layer)
         let maxLines = Self.effectiveNumberOfLines(property: propertyNumberOfLines, style: textModel.numberOfLines) ?? 0
         label.numberOfLines = maxLines
         clearWrapWidthIfSingleLine()

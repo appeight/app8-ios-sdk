@@ -145,4 +145,95 @@ final class Batch5Tests: XCTestCase {
         harness.superview.layoutIfNeeded()
         XCTAssertEqual(inner.frame.height, 30, accuracy: 1, "and it grows again")
     }
+
+    /// `parseJSON(text)`: the value, nil when the text is no JSON; plain data (variables.md).
+    func testParseJSON() throws {
+        let store = VariableStore()
+        let eval = { (e: String) in try ExpressionEvaluator().evaluate(ExpressionParser().parse(e), context: VariableContext(store: store)) }
+        XCTAssertEqual(try eval(#"{{parseJSON('{"a":[1,2],"b":"x"}').a[1]}}"#) as? Int, 2)
+        XCTAssertEqual(try eval(#"{{parseJSON('{"a":[1,2],"b":"x"}').b}}"#) as? String, "x")
+        XCTAssertEqual(try eval("{{parseJSON('[true, null]')[0]}}") as? Bool, true)
+        XCTAssertEqual(try eval("{{parseJSON('7')}}") as? Int, 7)
+        XCTAssertNil(try eval("{{parseJSON('not json')}}"))
+        XCTAssertNil(try eval("{{parseJSON(5)}}"))
+        XCTAssertEqual(try eval(#"{{parseJSON('"{{secret}}"')}}"#) as? String, "{{secret}}")
+    }
+
+    /// `shadow` in a text style and on an icon follows the glyphs: a shadow on
+    /// the drawing view's own layer, no path, unclipped (styles.md, Text shadow).
+    func testTextAndSymbolShadow() throws {
+        let harness = RenderHarness()
+        try render("""
+        { "type": "view", "id": "root", "content": { "layout": { "width": 390, "height": 844 }, "children": [
+          { "type": "label", "id": "t", "content": { "properties": { "text": "Shadowed" },
+            "style": { "text": { "fontSize": 20, "color": "#FFFFFF", "shadow": { "color": "#000000", "radius": 4, "offset": { "y": 2 }, "opacity": 0.5 } } },
+            "layout": { "top": 100, "leading": 20 } } },
+          { "type": "label", "id": "plain", "content": { "properties": { "text": "Plain" }, "style": { "text": { "fontSize": 20, "shadow": "soft" } },
+            "layout": { "top": 140, "leading": 20 } } },
+          { "type": "icon", "id": "i", "content": { "properties": { "type": "symbol", "name": "star.fill",
+            "shadow": [{ "color": "#000000", "radius": 3 }, { "color": "#FF0000", "radius": 9 }] },
+            "layout": { "top": 200, "leading": 20, "width": 24, "height": 24 } } }
+        ] } }
+        """, store: VariableStore(), harness: harness)
+        harness.drain(0.3)
+        let labels = all(harness.superview).compactMap { $0 as? UILabel }
+        let shadowed = try XCTUnwrap(labels.first { $0.text == "Shadowed" || $0.attributedText?.string == "Shadowed" })
+        XCTAssertEqual(shadowed.layer.shadowOpacity, 0.5, accuracy: 0.001)
+        XCTAssertEqual(shadowed.layer.shadowRadius, 4)
+        XCTAssertEqual(shadowed.layer.shadowOffset, CGSize(width: 0, height: 2))
+        XCTAssertNil(shadowed.layer.shadowPath, "from the glyphs, not a box")
+        let plain = try XCTUnwrap(labels.first { $0.text == "Plain" || $0.attributedText?.string == "Plain" })
+        XCTAssertEqual(plain.layer.shadowOpacity, 0, "a shadow that is no layer draws nothing")
+        let images = all(harness.superview).compactMap { $0 as? UIImageView }.filter { $0.image != nil }
+        let star = try XCTUnwrap(images.first { $0.layer.shadowOpacity > 0 }, "the symbol casts a shadow")
+        XCTAssertEqual(star.layer.shadowRadius, 3, "the first layer counts")
+        XCTAssertFalse(star.clipsToBounds, "unclipped, or the shadow would be cut")
+    }
+
+    /// Context menu dividers become inline sections (no line at an end or two
+    /// in a row), and a preview without a component is the platter around the
+    /// component itself: bounds grown by `insets`, the material's fill colour.
+    func testContextMenuDividersAndPlatter() throws {
+        let harness = RenderHarness()
+        try harness.render("""
+        { "type": "view", "id": "card", "content": {
+          "layout": { "width": 160, "height": 100 },
+          "contextMenu": {
+            "preview": { "insets": 12, "corner": 24, "material": [ { "id": "p", "type": "fill", "content": { "solid": "#FF0000" } } ] },
+            "items": [
+              { "type": "divider" },
+              { "id": "a", "title": "A", "actions": [] },
+              { "id": "b", "title": "B", "actions": [] },
+              { "type": "divider" }, { "type": "divider" },
+              { "id": "c", "title": "C", "destructive": true, "actions": [] },
+              { "type": "divider" },
+              { "id": "d", "title": "D", "hidden": true, "actions": [] }
+            ]
+          }
+        } }
+        """)
+        harness.superview.layoutIfNeeded()
+        let view = try XCTUnwrap(harness.find(CView.self))
+        let interaction = try XCTUnwrap(view.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
+        let binder = try XCTUnwrap(interaction.delegate as? ContextMenuBinder)
+        let menu = try XCTUnwrap(binder.makeMenu())
+        let groups = menu.children.compactMap { $0 as? UIMenu }
+        XCTAssertEqual(groups.count, 2, "two groups: the empty ones drop out")
+        XCTAssertTrue(groups.allSatisfy { $0.options.contains(.displayInline) })
+        XCTAssertEqual(groups.map { $0.children.compactMap { ($0 as? UIAction)?.title } }, [["A", "B"], ["C"]])
+
+        let config = UIContextMenuConfiguration(identifier: "x" as NSString, previewProvider: nil, actionProvider: nil)
+        let preview = try XCTUnwrap(binder.contextMenuInteraction(interaction, configuration: config, highlightPreviewForItemWithIdentifier: "x" as NSString))
+        let bounds = try XCTUnwrap(preview.parameters.visiblePath?.bounds)
+        XCTAssertEqual(bounds.width, view.bounds.width + 24, accuracy: 0.5)
+        XCTAssertEqual(bounds.minX, -12, accuracy: 0.5)
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        preview.parameters.backgroundColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        XCTAssertEqual(red, 1, accuracy: 0.01)
+        XCTAssertEqual(green, 0, accuracy: 0.01)
+
+        let decoded = try JSONDecoder().decode(DSL.Model.ContextMenu.self, from: Data(#"{ "preview": { "insets": 8 }, "items": [] }"#.utf8))
+        XCTAssertNil(decoded.preview)
+        XCTAssertEqual(decoded.platter?.insets, 8)
+    }
 }

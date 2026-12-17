@@ -21,9 +21,13 @@ enum InlineSymbols {
         /// Space between the symbol and a character it touches, in em of
         /// the font size at its position.
         let spacing: CGFloat
+        /// `align: "baseline"` (0.7.27): placed as UIKit places an image
+        /// attachment with zero bounds, not centred on the cap height.
+        let baseline: Bool
 
         init(name: String, at: Int? = nil, scale: CGFloat = 1, color: UIColor? = nil, weight: UIImage.SymbolWeight? = nil,
-             spacing: CGFloat = InlineSymbols.defaultSpacing) {
+             spacing: CGFloat = InlineSymbols.defaultSpacing, baseline: Bool = false) {
+            self.baseline = baseline
             self.name = name
             self.at = at
             self.scale = scale
@@ -156,12 +160,28 @@ enum InlineSymbols {
         let color = symbol.color ?? (attributes[.foregroundColor] as? UIColor) ?? defaultColor
         let weight = symbol.weight ?? font.inlineSymbolWeight
         let pointSize = max(0.5, font.pointSize * max(0, symbol.scale))
-        let key = "\(symbol.name)|\(pointSize)|\(weight.rawValue)|\(font.capHeight)|\(color.inlineSymbolKey)|\(trailing)"
+        let key = "\(symbol.name)|\(pointSize)|\(weight.rawValue)|\(font.capHeight)|\(color.inlineSymbolKey)|\(trailing)|\(symbol.baseline)"
         func make() -> NSTextAttachment? {
             let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
             guard let image = UIImage(systemName: symbol.name, withConfiguration: config) else { return nil }
             let attachment = NSTextAttachment()
             let tinted = image.withTintColor(color, renderingMode: .alwaysOriginal)
+            if symbol.baseline {
+                // UIKit's own placement: no bounds, so TextKit sizes and
+                // places the image from its size, baseline offset and
+                // alignment insets. Spacing after it widens the image on the
+                // right, keeping the baseline and insets.
+                guard trailing > 0.01 else { return NSTextAttachment(image: tinted) }
+                let format = UIGraphicsImageRendererFormat.preferred()
+                format.opaque = false
+                let size = CGSize(width: image.size.width + trailing, height: image.size.height)
+                var padded = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                    tinted.draw(in: CGRect(origin: .zero, size: image.size))
+                }
+                padded = padded.withAlignmentRectInsets(image.alignmentRectInsets)
+                if let offset = image.baselineOffsetFromBottom { padded = padded.withBaselineOffset(fromBottom: offset) }
+                return NSTextAttachment(image: padded)
+            }
             var bounds = centredBounds(imageSize: image.size, capHeight: font.capHeight)
             if trailing > 0.01 {
                 // The symbol on the left of a wider, transparent image.

@@ -6,6 +6,7 @@ import UIKit
 /// bar while it is showing.
 final class App8NavigationController: UINavigationController {
     override var childForStatusBarStyle: UIViewController? { topViewController }
+    override var childForStatusBarHidden: UIViewController? { topViewController }
 
     /// Called with every screen about to join the stack (push or set), before
     /// UIKit reads it. An edge tab bar takes `hidesBottomBarWhenPushed` over here.
