@@ -19,6 +19,8 @@ final class App8NavTransitionCoordinator: NSObject, UINavigationControllerDelega
 
     /// Active interactive-pop driver for the visible custom-interactive screen.
     private var interactiveDriver: App8InteractiveTransitionDriver?
+    /// The pop of a visible screen whose transition has `follow: free`.
+    private(set) var freeDrag: FreeDragPopTransition?
 
     weak var navigationController: UINavigationController?
 
@@ -96,6 +98,7 @@ final class App8NavTransitionCoordinator: NSObject, UINavigationControllerDelega
         _ navigationController: UINavigationController,
         interactionControllerFor animationController: UIViewControllerAnimatedTransitioning
     ) -> UIViewControllerInteractiveTransitioning? {
+        if let freeDrag, freeDrag.isInteracting { return freeDrag }
         guard let interactiveDriver, interactiveDriver.isInteracting else { return nil }
         return interactiveDriver
     }
@@ -136,8 +139,23 @@ final class App8NavTransitionCoordinator: NSObject, UINavigationControllerDelega
         // Tear down any previous custom driver.
         interactiveDriver?.detach()
         interactiveDriver = nil
+        freeDrag?.detach()
+        freeDrag = nil
 
-        if wantsCustomInteractive, let resolved {
+        if wantsCustomInteractive, let resolved, let config = resolved.interactive,
+           config.follow == .free, resolved.kind == .shared || resolved.kind == .custom {
+            // A free drag: the screen follows the finger and shrinks into a card.
+            navigationController.interactivePopGestureRecognizer?.isEnabled = false
+            let free = FreeDragPopTransition(resolved: resolved, config: config) { [weak navigationController] in
+                navigationController?.popViewController(animated: true)
+            }
+            free.attach(to: navigationController.view,
+                        bar: navigationController.isNavigationBarHidden ? nil : navigationController.navigationBar)
+            free.onCancelled = { [weak navigationController] in
+                if let navigationController { Self.repairNavigationBar(navigationController) }
+            }
+            freeDrag = free
+        } else if wantsCustomInteractive, let resolved {
             // Custom interactive pop: disable the system gesture, drive our own.
             navigationController.interactivePopGestureRecognizer?.isEnabled = false
             let config = resolved.interactive ?? .init(enabled: true, edge: nil, threshold: 0.3, velocity: 800)

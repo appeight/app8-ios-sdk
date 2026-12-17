@@ -309,13 +309,25 @@ private final class ElementMorpher {
     /// Transform that places `toReal` at the source frame; animating it back to
     /// `.identity` morphs the real destination from source → final geometry.
     private let destStartTransform: CGAffineTransform
+    /// The real destination's own corner style, restored at cleanup.
+    private let toMasks: Bool
+    private let toOwnRadius: CGFloat
+    /// The corner the real destination starts with, so that under its start
+    /// transform it shows the source's corner and morphs to its own.
+    private let destStartRadius: CGFloat
+
+    /// Where the outgoing element is now, in the container: its frame and its
+    /// corner as drawn (both shrink with a card a free drag holds).
+    var sourceFrame: CGRect { fromFrame }
+    var targetFrame: CGRect { toFrame }
 
     init?(
         container: UIView,
         fromReal: UIView,
         toReal: UIView,
         config: DSL.Model.ScreenTransition.ElementTransition,
-        direction: TransitionDirection
+        direction: TransitionDirection,
+        sourceScale: CGFloat = 1
     ) {
         // Both elements must have a non-degenerate frame in the container.
         // Converting each view's own `bounds` yields its on-screen rect in
@@ -334,12 +346,20 @@ private final class ElementMorpher {
         self.config = config
         self.fromFrame = f
         self.toFrame = t
-        self.fromRadius = fromReal.layer.cornerRadius
-        self.toRadius = toReal.layer.cornerRadius
+        self.fromRadius = SharedElementTransitionAnimator.drawnCorner(of: fromReal) * sourceScale
+        self.toRadius = SharedElementTransitionAnimator.drawnCorner(of: toReal)
+        self.toOwnRadius = toReal.layer.cornerRadius
         self.crossFade = (config.morph != .frame)
         self.morphFrame = (config.morph != .fade)
         self.destStartTransform = ElementMorpher.transform(mapping: t, to: f)
+        self.toMasks = toReal.layer.masksToBounds
+        self.destStartRadius = SharedElementTransitionAnimator.destinationStartCorner(
+            sourceCorner: fromRadius, from: f, to: t)
     }
+
+    /// Whether the real destination's corner morphs with the frame: it does
+    /// when either side is rounded.
+    private var morphsCorner: Bool { morphFrame && crossFade && (fromRadius > 0.5 || toRadius > 0.5) }
 
     /// Affine transform that makes a view currently occupying `current` appear at
     /// `target` (scale around centre + recentre). Animating it to `.identity`
@@ -386,6 +406,13 @@ private final class ElementMorpher {
             // rides the backdrop fade-in (forward) / sits solid (reverse).
             toReal?.isHidden = false
             if morphFrame { toReal?.transform = destStartTransform }
+            // Its corner starts as the source's (as drawn under the start
+            // transform) and ends as its own: 20 to 0 squares off, 20 to 30
+            // rounds further, beside the fading source render.
+            if morphsCorner, let layer = toReal?.layer {
+                layer.masksToBounds = true
+                layer.cornerRadius = destStartRadius
+            }
         } else {
             // Frame-only: no real view should show through, so keep the
             // destination hidden and reveal it (seamlessly, already in place) at
@@ -402,6 +429,7 @@ private final class ElementMorpher {
         if crossFade {
             sourceSnapshot.alpha = 0          // dissolve into the real destination
             toReal?.transform = .identity     // morph the real view to its final geometry
+            if morphsCorner { toReal?.layer.cornerRadius = toRadius }
         }
     }
 
@@ -410,6 +438,11 @@ private final class ElementMorpher {
         fromReal?.isHidden = false
         toReal?.isHidden = false
         toReal?.transform = .identity         // never leave the real view transformed (cancel-safe)
+        if morphsCorner, let layer = toReal?.layer {
+            layer.removeAnimation(forKey: "cornerRadius")
+            layer.cornerRadius = toOwnRadius
+            layer.masksToBounds = toMasks
+        }
     }
 
     /// Stagger expressed as a fraction of the total duration (clamped to `0…1`).
@@ -509,5 +542,80 @@ enum TransitionMath {
 private extension DSL.Model.ScreenTransition.TransitionState {
     static func opacity(_ value: Double) -> Self {
         .init(opacity: value, translate: .zero, scale: .identity, rotate: 0, anchor: .center)
+    }
+}
+
+// MARK: - Free drag finish
+
+extension SharedElementTransitionAnimator {
+
+    /// The corner an element is drawn with: its own layer's, or (the engine
+    /// draws a view's `style.corner` on a background or content layer pinned
+    /// to it) the first layer below it of its size with a corner.
+    static func drawnCorner(of view: UIView) -> CGFloat {
+        if view.layer.cornerRadius > 0.5 { return view.layer.cornerRadius }
+        let size = view.bounds.size
+        func search(_ layer: CALayer, depth: Int) -> CGFloat? {
+            guard depth < 4 else { return nil }
+            for sub in layer.sublayers ?? [] {
+                if sub.cornerRadius > 0.5, abs(sub.bounds.width - size.width) < 1, abs(sub.bounds.height - size.height) < 1 {
+                    return sub.cornerRadius
+                }
+                if let found = search(sub, depth: depth + 1) { return found }
+            }
+            return nil
+        }
+        return search(view.layer, depth: 0) ?? 0
+    }
+
+    /// The corner the real destination starts with: under its start transform
+    /// (the source's frame) it shows the source's corner.
+    nonisolated static func destinationStartCorner(sourceCorner: CGFloat, from: CGRect, to: CGRect) -> CGFloat {
+        guard to.width > 0, to.height > 0 else { return sourceCorner }
+        let scale = min(from.width / to.width, from.height / to.height)
+        return scale > 0 ? sourceCorner / scale : sourceCorner
+    }
+
+    /// Adds the end of a `follow: free` pop to `animator`: each matched element
+    /// flies from where it is now (inside the card the finger shrank) to its
+    /// counterpart, and the rest of the card fades and shrinks into the first
+    /// counterpart. Returns the cleanup to run when the animator ends.
+    func addFreeDragFinish(
+        to animator: UIViewPropertyAnimator,
+        fromVC: UIViewController,
+        toVC: UIViewController,
+        container: UIView,
+        card: UIView,
+        cardScale: CGFloat
+    ) -> () -> Void {
+        let fromParticipants = screenViewController(for: fromVC)?.transitionParticipants ?? [:]
+        let toParticipants = screenViewController(for: toVC)?.transitionParticipants ?? [:]
+        var morphers: [ElementMorpher] = []
+        for key in Set(fromParticipants.keys).intersection(toParticipants.keys).sorted() {
+            guard let fromP = fromParticipants[key], let fromReal = fromP.view,
+                  let toP = toParticipants[key], let toReal = toP.view,
+                  let morpher = ElementMorpher(container: container, fromReal: fromReal, toReal: toReal,
+                                               config: toP.config, direction: .reverse, sourceScale: cardScale)
+            else { continue }
+            morphers.append(morpher)
+        }
+        // The card ends in the first counterpart: its centre there and its
+        // width the counterpart's; without one it shrinks where it is.
+        let cardFrame = card.frame
+        let end: CGAffineTransform
+        if let target = morphers.first?.targetFrame, card.bounds.width > 0 {
+            let s = target.width / card.bounds.width
+            end = CGAffineTransform(translationX: target.midX - card.center.x, y: target.midY - card.center.y).scaledBy(x: s, y: s)
+        } else {
+            let s = cardScale * 0.8
+            end = CGAffineTransform(translationX: cardFrame.midX - card.center.x, y: cardFrame.midY - card.center.y).scaledBy(x: s, y: s)
+        }
+        for morpher in morphers { morpher.installBegin() }
+        animator.addAnimations {
+            card.transform = end
+            card.alpha = 0
+            for morpher in morphers { morpher.applyEnd() }
+        }
+        return { morphers.forEach { $0.cleanup() } }
     }
 }
