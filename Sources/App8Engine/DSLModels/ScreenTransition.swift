@@ -379,16 +379,30 @@ extension DSL.Model {
             /// how a cancelled one returns). Nil: ease-in-out over the rest of
             /// the animation (transitions.md, Settle). Since 0.7.27.
             var settle: Settle?
+            /// `edge` (default): the screen slides along the dismissal edge.
+            /// `free`: it follows the finger on both axes and shrinks into a
+            /// card down to `scale` (transitions.md, Free drag). Since 0.7.27.
+            var follow: Follow = .edge
+            /// The smallest card a `free` drag shrinks the screen to.
+            var scale: Double = 0.6
 
-            init(enabled: Bool, edge: Edge?, threshold: Double, velocity: Double, settle: Settle? = nil) {
+            enum Follow: String, SafeEnumCodable, Sendable {
+                case edge, free
+                static var unknownCase: Self { .edge }
+            }
+
+            init(enabled: Bool, edge: Edge?, threshold: Double, velocity: Double, settle: Settle? = nil,
+                 follow: Follow = .edge, scale: Double = 0.6) {
                 self.enabled = enabled
                 self.edge = edge
                 self.threshold = threshold
                 self.velocity = velocity
                 self.settle = settle
+                self.follow = follow
+                self.scale = scale
             }
 
-            private enum CodingKeys: String, CodingKey { case enabled, edge, threshold, velocity, settle }
+            private enum CodingKeys: String, CodingKey { case enabled, edge, threshold, velocity, settle, follow, scale }
 
             init(from decoder: any Decoder) throws {
                 // `interactive: true` is the same as `{ "enabled": true }`.
@@ -402,7 +416,9 @@ extension DSL.Model {
                     edge: try c.decodeIfPresent(Edge.self, forKey: .edge),
                     threshold: (try c.decodeIfPresent(Double.self, forKey: .threshold)) ?? 0.3,
                     velocity: (try c.decodeIfPresent(Double.self, forKey: .velocity)) ?? 800,
-                    settle: (try? c.decodeIfPresent(Settle.self, forKey: .settle)) ?? nil
+                    settle: (try? c.decodeIfPresent(Settle.self, forKey: .settle)) ?? nil,
+                    follow: (try? c.decodeIfPresent(Follow.self, forKey: .follow)) ?? .edge,
+                    scale: ((try? c.decodeIfPresent(Double.self, forKey: .scale)) ?? nil).map { $0.isFinite ? min(max($0, 0.2), 1) : 0.6 } ?? 0.6
                 )
             }
         }
@@ -414,14 +430,29 @@ extension DSL.Model {
             /// Named curve or cubic bézier; never a spring (a settle has a fixed time).
             var curve: DSL.Model.Animation.NamedCurve
             var cubicBezier: [Double]?
+            /// The spring a `free` drag returns (and flies home) with:
+            /// `damping` 0…1, the duration from `duration` (0.5 s without one).
+            var spring: SettleSpring?
 
-            init(duration: Double?, curve: DSL.Model.Animation.NamedCurve = .easeInOut, cubicBezier: [Double]? = nil) {
+            struct SettleSpring: Decodable, Sendable, Equatable {
+                var damping: Double
+                init(damping: Double) { self.damping = damping }
+                private enum CodingKeys: String, CodingKey { case damping }
+                init(from decoder: any Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    let d = (try? c.decodeIfPresent(Double.self, forKey: .damping)) ?? nil
+                    damping = d.map { $0.isFinite ? min(max($0, 0.05), 1) : 0.86 } ?? 0.86
+                }
+            }
+
+            init(duration: Double?, curve: DSL.Model.Animation.NamedCurve = .easeInOut, cubicBezier: [Double]? = nil, spring: SettleSpring? = nil) {
                 self.duration = duration
                 self.curve = curve
                 self.cubicBezier = cubicBezier
+                self.spring = spring
             }
 
-            private enum CodingKeys: String, CodingKey { case duration, curve, cubicBezier }
+            private enum CodingKeys: String, CodingKey { case duration, curve, cubicBezier, spring }
 
             init(from decoder: any Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -430,6 +461,7 @@ extension DSL.Model {
                 self.curve = (try? c.decodeIfPresent(DSL.Model.Animation.NamedCurve.self, forKey: .curve)) ?? .easeInOut
                 let bezier = try? c.decodeIfPresent([Double].self, forKey: .cubicBezier)
                 self.cubicBezier = (bezier?.count == 4 && bezier!.allSatisfy(\.isFinite)) ? bezier : nil
+                self.spring = (try? c.decodeIfPresent(SettleSpring.self, forKey: .spring)) ?? nil
             }
 
             /// The UIKit timing curve of the settle.
