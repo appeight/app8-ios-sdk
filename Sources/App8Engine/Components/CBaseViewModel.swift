@@ -1475,8 +1475,11 @@ extension CBaseViewModel {
         let params = (action.params ?? [:]).mapValues { resolveActionValue($0.value, context: context) }
         let resultVariable = action.resultVariable.flatMap { $0.isEmpty ? nil : $0 }
         let appStore = service.appVariableStore, runner = service.operations, logger = service.context.logger
+        let session = App8Session.generation
         Task { @MainActor [weak self] in
             let answer = await runner.run(name, params: params)
+            // An answer for the account before the session ended writes and runs nothing.
+            guard App8Session.generation == session else { return }
             let ok = answer.response.isSuccess
             if ok, let resultVariable {
                 // As for `request`: a gone screen still writes app state.

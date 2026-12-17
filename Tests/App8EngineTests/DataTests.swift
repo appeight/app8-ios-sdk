@@ -28,6 +28,12 @@ final class HeldURLProtocol: URLProtocol, @unchecked Sendable {
 
     static func reset() { held = false; answer = (200, Data(#"{"ok":true}"#.utf8)); sent = []; waiting = [] }
 
+    /// Answers the call that waits longest.
+    static func releaseFirst() {
+        guard !waiting.isEmpty else { return }
+        waiting.removeFirst().respond()
+    }
+
     /// Answers every call that is waiting.
     static func release() {
         let all = waiting
@@ -299,5 +305,98 @@ final class DataTests: XCTestCase {
         App8.clearPersistedData()
         settle(0.3)
         XCTAssertEqual(app("done") as? String, "app-n1")
+    }
+}
+
+/// Operations at an account change (variables.md, persisted variables: the session ends).
+/// A first page, a next page or a runOperation that started before it writes and runs
+/// nothing after it; a query still on screen loads again for the next account.
+@MainActor
+final class SessionOperationTests: XCTestCase {
+
+    private var harness: RenderHarness!
+    private var root: CViewModel!
+
+    override func setUp() async throws {
+        HeldURLProtocol.reset()
+        HeldURLProtocol.held = true
+        harness = RenderHarness()
+        harness.service.context.urlSession = HeldURLProtocol.session()
+        harness.service.defineAppVariables([
+            "done": VariableDefinition(type: .string, initialValue: ""),
+            "saved": VariableDefinition(type: .object, initialValue: [String: Any]()),
+        ])
+        harness.service.operations.define(try JSONDecoder().decode([String: DSL.Model.Operation].self, from: Data("""
+        { "list": { "url": "https://api.example.com/notes?c={{page.cursor}}", "result": "{{response.body.items}}", "paging": { "size": 2, "next": "{{response.body.next}}" } },
+          "save": { "method": "POST", "url": "https://api.example.com/save" } }
+        """.utf8)))
+        try harness.render(#"{ "id": "root", "type": "view", "content": { "variables": { "notes": { "type": "object", "query": { "operation": "list" } } }, "layout": { "width": 390, "height": 844 } } }"#)
+        root = try XCTUnwrap(harness.viewModel("root", as: CViewModel.self))
+    }
+
+    override func tearDown() {
+        // XCTest keeps test case objects: a harness left here would load again at the next test's session end.
+        root = nil
+        harness = nil
+        HeldURLProtocol.reset()
+    }
+
+    private func waitFor(_ what: String, _ condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(3)
+        while !condition() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertTrue(condition(), what)
+    }
+    private func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.2)) }
+    private var query: [String: Any] { root.variableStore.getValue(name: "notes") as? [String: Any] ?? [:] }
+    private func titles() -> [String] { (query["data"] as? [[String: Any]] ?? []).compactMap { $0["title"] as? String } }
+    private func answer(_ json: String) { HeldURLProtocol.answer = (200, Data(json.utf8)) }
+
+    func testAFirstPageOfThePreviousAccountIsNotWrittenAndTheQueryLoadsAgain() {
+        waitFor("first load sent") { HeldURLProtocol.waiting.count == 1 }
+        App8.clearPersistedData()
+        waitFor("loads again") { HeldURLProtocol.waiting.count >= 2 }
+        answer(#"{"items":[{"id":"a","title":"Previous account"}]}"#)
+        HeldURLProtocol.releaseFirst()
+        settle()
+        XCTAssertEqual(titles(), [], "the old answer is dropped")
+        XCTAssertEqual(query["status"] as? String, "loading")
+        answer(#"{"items":[{"id":"b","title":"Next account"}]}"#)
+        HeldURLProtocol.release()
+        waitFor("loaded") { self.titles() == ["Next account"] }
+    }
+
+    func testANextPageOfThePreviousAccountIsNotWritten() {
+        waitFor("first load sent") { HeldURLProtocol.waiting.count == 1 }
+        answer(#"{"items":[{"id":"a","title":"One"}],"next":"c2"}"#)
+        HeldURLProtocol.release()
+        waitFor("loaded") { self.titles() == ["One"] }
+        let q = harness.service.queries.find("notes", from: root.variableStore)
+        XCTAssertEqual(q?.loadMore(), true)
+        waitFor("next page sent") { HeldURLProtocol.waiting.count == 1 }
+        App8.clearPersistedData()
+        waitFor("loads again") { HeldURLProtocol.waiting.count >= 2 }
+        answer(#"{"items":[{"id":"x","title":"Previous page two"}]}"#)
+        HeldURLProtocol.releaseFirst()
+        settle()
+        XCTAssertFalse(titles().contains("Previous page two"))
+        answer(#"{"items":[{"id":"b","title":"Next account"}]}"#)
+        HeldURLProtocol.release()
+        waitFor("loaded again") { self.titles() == ["Next account"] }
+    }
+
+    func testRunOperationOfThePreviousAccountWritesAndRunsNothing() throws {
+        waitFor("first load sent") { HeldURLProtocol.waiting.count == 1 }
+        root.executeAction(try JSONDecoder().decode(DSL.Model.Action.self, from: Data("""
+        { "type": "runOperation", "operation": "save", "resultVariable": "saved",
+          "onSuccess": { "type": "updateVariable", "variableName": "done", "value": "ran" },
+          "onError": { "type": "updateVariable", "variableName": "done", "value": "ran" } }
+        """.utf8)))
+        waitFor("sent") { HeldURLProtocol.waiting.count == 2 }
+        App8.clearPersistedData()
+        answer(#"{"items":[],"secret":"previous"}"#)
+        HeldURLProtocol.release()
+        settle()
+        XCTAssertEqual(harness.service.appVariableStore.getValue(name: "done") as? String, "")
+        XCTAssertEqual((harness.service.appVariableStore.getValue(name: "saved") as? [String: Any])?.isEmpty, true)
     }
 }

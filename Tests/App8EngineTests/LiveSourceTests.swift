@@ -139,9 +139,12 @@ final class LiveSourceTests: XCTestCase {
         waitFor("subscribed") { source.subscriptions.count == 1 }
         App8.clearPersistedData()
         waitFor("unsubscribed") { source.ended == 1 }
-        source.send(#"{"items":[{"id":"1","title":"Previous account"}]}"#)
+        source.send(#"{"items":[{"id":"1","title":"Previous account"}]}"#, to: 0)
         settle()
         XCTAssertEqual(titles(), [])
+        waitFor("subscribed again for the next account") { source.subscriptions.count == 2 }
+        source.send(#"{"items":[{"id":"2","title":"Next account"}]}"#)
+        waitFor("next account's value") { titles() == ["Next account"] }
     }
 
     func testRunOperationOnALiveOperationFails() throws {

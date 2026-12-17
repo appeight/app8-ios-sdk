@@ -31,6 +31,7 @@ final class Query {
     private var generation = 0
     private var loadingMore = false
     private var changes: AnyCancellable?
+    private var sessionEnd: AnyCancellable?
     private let finished = PassthroughSubject<Void, Never>()
     /// Fires when a first-page load or refresh ends, for the refresh control.
     var didFinishLoading: AnyPublisher<Void, Never> { finished.eraseToAnyPublisher() }
@@ -38,6 +39,11 @@ final class Query {
     init(name: String, definition: VariableQuery, store: any VariableStoreProtocol, runner: OperationRunner) {
         self.name = name; self.definition = definition; self.store = store; self.runner = runner
         params = resolveParams()
+        // The session's end (account change): no answer of a load started before it is written;
+        // the query starts over for the next account (a manual one goes back to idle).
+        sessionEnd = NotificationCenter.default.publisher(for: .app8SessionEnded)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.sessionEnded() } }
         guard !definition.isManual else { return }
         let reads = ExpressionDependencies.names(in: Self.strings(in: definition.params ?? [:]))
         if reads?.isEmpty != true {
@@ -62,6 +68,18 @@ final class Query {
         load(keepingData: false)
     }
 
+    private func sessionEnded() {
+        generation += 1
+        loadingMore = false
+        next = nil; pageIndex = 0
+        if definition.isManual {
+            try? store?.setValue(name: name, value: QueryValue.idle)
+        } else {
+            params = resolveParams()
+            load(keepingData: false)
+        }
+    }
+
     func reload() {
         params = resolveParams()
         load(keepingData: true)
@@ -79,10 +97,10 @@ final class Query {
             next = nil; pageIndex = 0
             try? store?.setValue(name: name, value: QueryValue.make(status: "loading"))
         }
-        let params = self.params
+        let params = self.params, session = App8Session.generation
         Task { @MainActor [weak self, runner, definition] in
             let answer = await runner.run(definition.operation, params: params)
-            guard let self, self.generation == mine else { return }
+            guard let self, self.generation == mine, App8Session.generation == session else { return }
             if answer.response.isSuccess {
                 self.next = answer.next; self.pageIndex = 0
                 try? self.store?.setValue(name: self.name, value: QueryValue.make(data: self.unique(answer.result, after: []), status: "loaded", hasMore: answer.next != nil))
@@ -123,11 +141,11 @@ final class Query {
         let now = current
         guard !runner.isLive(definition.operation), let cursor = next, !loadingMore, now["status"] as? String == "loaded", now["isRefreshing"] as? Bool != true else { return false }
         loadingMore = true
-        let mine = generation, params = self.params
+        let mine = generation, params = self.params, session = App8Session.generation
         update(["isLoadingMore": true])
         Task { @MainActor [weak self, runner, definition, pageIndex] in
             let answer = await runner.run(definition.operation, params: params, page: .init(cursor: cursor, index: pageIndex + 1))
-            guard let self, self.generation == mine else { return }
+            guard let self, self.generation == mine, App8Session.generation == session else { return }
             self.loadingMore = false
             guard answer.response.isSuccess else { return self.update(["isLoadingMore": false, "error": Self.error(answer)]) }
             self.next = answer.next; self.pageIndex += 1
