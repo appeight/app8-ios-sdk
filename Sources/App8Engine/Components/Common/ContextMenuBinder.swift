@@ -19,6 +19,16 @@ protocol ContextMenuHost: UIView {
 }
 
 @MainActor
+/// The clear button that opens a `trigger: "tap"` menu; it stays the
+/// component's top view.
+final class MenuTapButton: UIButton {
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        superview?.bringSubviewToFront(self)
+    }
+}
+
+@MainActor
 final class ContextMenuBinder: NSObject, UIContextMenuInteractionDelegate {
 
     private static var key: UInt8 = 0
@@ -29,16 +39,39 @@ final class ContextMenuBinder: NSObject, UIContextMenuInteractionDelegate {
     /// Installs the interaction once per view. Later renders / streaming
     /// updates read the menu from the host's current view model.
     static func bind(view: UIView, viewModel: ComponentViewModelAbstract) {
-        guard let host = view as? ContextMenuHost, viewModel.contextMenuProps != nil else { return }
+        guard let host = view as? ContextMenuHost, let props = viewModel.contextMenuProps else { return }
         if objc_getAssociatedObject(view, &key) is ContextMenuBinder { return }
         let binder = ContextMenuBinder()
         binder.host = host
+        if props.opensOnTap {
+            // `trigger: "tap"`: the system's button menu (UIButton
+            // showsMenuAsPrimaryAction), over the whole component; the items
+            // are built when it opens.
+            let button = MenuTapButton(type: .custom)
+            button.frame = view.bounds
+            button.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            button.showsMenuAsPrimaryAction = true
+            button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak binder] completion in
+                MainActor.assumeIsolated { completion(binder?.makeMenu(immediate: true)?.children ?? []) }
+            }])
+            button.isAccessibilityElement = false
+            view.addSubview(button)
+            view.isUserInteractionEnabled = true
+            objc_setAssociatedObject(view, &key, binder, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            binder.updateAccessibilityActions()
+            return
+        }
         let interaction = UIContextMenuInteraction(delegate: binder)
         view.addInteraction(interaction)
         view.isUserInteractionEnabled = true
         binder.interaction = interaction
         objc_setAssociatedObject(view, &key, binder, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         binder.updateAccessibilityActions()
+    }
+
+    /// The binder installed on `view` (tests).
+    static func binder(of view: UIView) -> ContextMenuBinder? {
+        objc_getAssociatedObject(view, &key) as? ContextMenuBinder
     }
 
     private var viewModel: ComponentViewModelAbstract? { host?.contextMenuViewModel }
@@ -249,7 +282,8 @@ final class ContextMenuBinder: NSObject, UIContextMenuInteractionDelegate {
     // MARK: - Menu
 
     /// Builds the menu from the items, evaluated now (menu open).
-    func makeMenu() -> UIMenu? {
+    /// `immediate`: a tap menu (no preview to shrink back): item actions run at once.
+    func makeMenu(immediate: Bool = false) -> UIMenu? {
         guard let viewModel, let menu, !menu.items.isEmpty else { return nil }
         // Dividers split the items into inline sections (UIMenu draws the
         // line between them); empty sections drop out, so no line at an end
@@ -264,8 +298,9 @@ final class ContextMenuBinder: NSObject, UIContextMenuInteractionDelegate {
                 .flatMap { $0.isEmpty ? nil : UIImage(systemName: $0) }
             let actions = item.actions
             let action = UIAction(title: title, image: image, identifier: UIAction.Identifier(item.id)) { [weak self] _ in
-                self?.runAfterMenuCloses(actions)
+                if immediate { self?.viewModel?.executeContextMenuActions(actions) } else { self?.runAfterMenuCloses(actions) }
             }
+            if let selected = item.selected, viewModel.resolvePropertyToBool(selected) == true { action.state = .on }
             if let subtitle = item.subtitle {
                 let resolved = viewModel.resolvePropertyToString(subtitle)
                 if !resolved.isEmpty { action.subtitle = resolved }
