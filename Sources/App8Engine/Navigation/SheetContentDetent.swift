@@ -59,6 +59,11 @@ final class SheetContentDetent {
     @discardableResult
     private func measure(width: CGFloat) -> Bool {
         guard width > 0, let root = modal?.topScreenViewController?.view else { return false }
+        // The keyboard is up (the view's bottom safe area is more than the
+        // window's): the sheet keeps its height; UIKit raises it above the keyboard.
+        if height != nil, let window = root.window, root.safeAreaInsets.bottom > window.safeAreaInsets.bottom + 1 {
+            return false
+        }
         if abs(root.bounds.width - width) > 0.5 || root.bounds.height == 0 {
             root.bounds.size = CGSize(width: width, height: max(root.bounds.height, 1))
         }

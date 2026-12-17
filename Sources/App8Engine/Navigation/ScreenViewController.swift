@@ -113,6 +113,14 @@ final class ScreenViewController: BaseViewController {
 
     override func systemBarBottomInset() -> CGFloat { tabStripeInset }
 
+    /// The part of a sheet the keyboard covers (`keepContentAboveKeyboardInSheet`),
+    /// applied as a delta like `tabStripeInset`.
+    var sheetKeyboardInset: CGFloat = 0 {
+        didSet {
+            additionalSafeAreaInsets.bottom = max(0, additionalSafeAreaInsets.bottom + sheetKeyboardInset - oldValue)
+        }
+    }
+
     // MARK: - Init
 
     init(
@@ -671,6 +679,7 @@ final class ScreenViewController: BaseViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        keepContentAboveKeyboardInSheet()
         if let window = view.window { titleViewService?.windowDidResize(to: window.bounds.size, safeArea: window.safeAreaInsets) }
         measureSearchMarginIfNeeded()
         updateSearchWidth()
@@ -1045,5 +1054,34 @@ extension ScreenViewController: UISearchResultsUpdating, UISearchBarDelegate, UI
 
     private func runSearchCancel() {
         navigationBarConfig?.search?.onCancel?.forEach { actionHandler?($0) }
+    }
+}
+
+// MARK: - Keyboard in a sheet
+
+extension ScreenViewController {
+
+    /// A sheet resting below its largest detent grows by the keyboard's height
+    /// when the keyboard opens (UIKit raises its top and keeps its bottom
+    /// behind the keyboard), without a safe area for it: the screen's content
+    /// would stretch under the keyboard. The part the keyboard covers becomes
+    /// a bottom inset, so the content keeps the height it had.
+    func keepContentAboveKeyboardInSheet() {
+        var root: UIViewController = self
+        while let parent = root.parent { root = parent }
+        guard let window = view.window,
+              root.presentingViewController != nil,
+              let sheet = root.presentationController as? UISheetPresentationController,
+              root.modalPresentationStyle == .pageSheet || root.modalPresentationStyle == .formSheet,
+              traitCollection.horizontalSizeClass == .compact else { return }
+        let selected = sheet.selectedDetentIdentifier ?? sheet.detents.first?.identifier
+        let keyboard = context.keyboardService.plainAnimationItem
+        var inset: CGFloat = 0
+        if selected != .large, keyboard.height > 0, !keyboard.frame.isEmpty {
+            let bottom = view.convert(view.bounds, to: window).maxY
+            let covered = bottom - window.convert(keyboard.frame, from: nil).minY
+            inset = max(0, covered - (view.safeAreaInsets.bottom - sheetKeyboardInset))
+        }
+        if abs(sheetKeyboardInset - inset) > 0.5 { sheetKeyboardInset = inset }
     }
 }
