@@ -96,11 +96,15 @@ final class SheetContentDetent {
         }
         root.layoutIfNeeded()
         followScrollContentHeights(in: root)
+        // Views pinned only to the bottom count: below the others, inside the top.
+        let stacking = Self.bottomPinnedStacking(in: root)
+        NSLayoutConstraint.activate(stacking)
         let fitted = root.systemLayoutSizeFitting(
             CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
             withHorizontalFittingPriority: .required,
             verticalFittingPriority: .fittingSizeLevel
         ).height
+        NSLayoutConstraint.deactivate(stacking)
         // The sheet adds the bottom safe area below its detent height.
         let bottomInset = root.window == nil ? 0 : root.safeAreaInsets.bottom
         let scale = max(root.traitCollection.displayScale, 1)
@@ -109,6 +113,47 @@ final class SheetContentDetent {
         if let old = height, abs(old - value) < 0.5 { return false }
         height = value
         return true
+    }
+
+    /// For measuring only: a view pinned to its container's bottom and to
+    /// nothing above it would hang above the top in the compressed fit and
+    /// add nothing. It keeps inside the container's top and below the
+    /// container's other children, so the sheet makes room for it.
+    static func bottomPinnedStacking(in root: UIView) -> [NSLayoutConstraint] {
+        var out: [NSLayoutConstraint] = []
+        func pins(_ v: UIView, to container: UIView, _ attribute: NSLayoutConstraint.Attribute) -> Bool {
+            let guide = container.safeAreaLayoutGuide
+            return (container.constraints + v.constraints).contains { c in
+                guard c.isActive else { return false }
+                let other: AnyObject? = c.firstItem === v ? c.secondItem : c.secondItem === v ? c.firstItem : nil
+                let own = c.firstItem === v ? c.firstAttribute : c.secondAttribute
+                return own == attribute && (other === container || other === guide)
+            }
+        }
+        func hasTop(_ v: UIView, in container: UIView) -> Bool {
+            (container.constraints + v.constraints).contains { c in
+                c.isActive && ((c.firstItem === v && [.top, .centerY, .firstBaseline].contains(c.firstAttribute))
+                    || (c.secondItem === v && [.top, .centerY, .firstBaseline].contains(c.secondAttribute) && c.firstItem !== v))
+            }
+        }
+        func visit(_ container: UIView, depth: Int) {
+            guard depth < 6, !(container is UIScrollView) else { return }
+            let children = container.subviews.filter { !$0.isHidden && !$0.translatesAutoresizingMaskIntoConstraints }
+            let bottomOnly = children.filter { pins($0, to: container, .bottom) && !hasTop($0, in: container) }
+            for b in bottomOnly {
+                let top = b.topAnchor.constraint(greaterThanOrEqualTo: container.topAnchor)
+                top.priority = UILayoutPriority(999)
+                out.append(top)
+                for t in children where !bottomOnly.contains(where: { $0 === t }) && hasTop(t, in: container) && !pins(t, to: container, .bottom) {
+                    let below = b.topAnchor.constraint(greaterThanOrEqualTo: t.bottomAnchor)
+                    below.priority = UILayoutPriority(999)
+                    out.append(below)
+                }
+            }
+            for child in children { visit(child, depth: depth + 1) }
+        }
+        visit(root, depth: 0)
+        return out
     }
 
     /// The outermost scroll views get a soft height that follows their content.
