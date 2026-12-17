@@ -32,6 +32,13 @@ public struct VariableQuery: Codable, Sendable {
     public let operation: String
     public let params: [String: AnyCodableValue]?
     public let load: String?
+    /// Seconds a change of `params` waits before the load; a newer change restarts the wait (0.7.27).
+    public let debounce: Double?
 
     var isManual: Bool { load == "manual" }
+    /// `debounce` when positive and finite (at most 10 s).
+    var debounceSeconds: TimeInterval? {
+        guard let debounce, debounce.isFinite, debounce > 0 else { return nil }
+        return min(debounce, 10)
+    }
 }

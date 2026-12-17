@@ -120,6 +120,19 @@ extension CBaseViewModel {
         return store
     }
 
+    /// A modal's `onResult` (navigation.md, "Result from a modal"): runs on
+    /// this screen with `result` in scope once the modal has closed; nothing
+    /// when this screen is gone by then.
+    func resultHandler(_ action: DSL.Model.Action, context: VariableContext?, store: VariableStoreProtocol?) -> (@MainActor (Any?) -> Void)? {
+        guard let actions = action.onResult?.actions, !actions.isEmpty else { return nil }
+        let base = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
+        return { [weak self] value in
+            guard let self else { return }
+            let ctx = base.overlaying("result", value: value ?? NSNull())
+            for child in actions { self.executeAction(child, context: ctx, store: store) }
+        }
+    }
+
     /// `share`: the system share sheet with the resolved items over the top
     /// screen; pictures are loaded first. `onSuccess` when the person shared,
     /// `onCancel` when the sheet closed without sharing.

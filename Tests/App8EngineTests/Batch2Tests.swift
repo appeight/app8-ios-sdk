@@ -279,6 +279,37 @@ final class Batch2Tests: XCTestCase {
         input.resignFirstResponder()
     }
 
+    /// Text colour at rest against while editing (text-field.md, "Colour while
+    /// editing"): a `focused` state's `text.color`, by the focus and blur triggers.
+    func testTextColourWhileEditingComesFromTheFocusedState() throws {
+        let harness = RenderHarness()
+        let json = """
+        { "type": "view", "id": "root", "content": { "layout": { "width": 390, "height": 200 }, "children": [
+          { "type": "textField", "id": "field", "content": {
+              "properties": { "placeholder": "Name", "text": "Ada" },
+              "style": { "text": { "fontSize": 17, "color": "#8E8E93" } },
+              "layout": { "top": 40, "leading": 16, "trailing": 16, "height": 44 },
+              "triggers": { "focus": "focused", "blur": "normal" },
+              "states": {
+                "normal": { "style": { "text": { "fontSize": 17, "color": "#8E8E93" } } },
+                "focused": { "style": { "text": { "fontSize": 17, "color": "#FF0000" } } }
+              } } } ] } }
+        """
+        try render(json, store: VariableStore(), harness: harness)
+        harness.drain(0.2)
+        let field = try XCTUnwrap(all(harness.superview).first { String(describing: type(of: $0)).contains("CTextFieldView") })
+        let input = try XCTUnwrap(all(field).compactMap { $0 as? UITextField }.first)
+        func red() -> CGFloat { var r: CGFloat = 0; input.textColor?.getRed(&r, green: nil, blue: nil, alpha: nil); return r }
+        XCTAssertEqual(red(), 0x8E / 255.0, accuracy: 0.02, "at rest")
+        input.becomeFirstResponder()
+        harness.drain(0.4)
+        guard input.isFirstResponder else { throw XCTSkip("no first responder in this test host") }
+        XCTAssertEqual(red(), 1, accuracy: 0.02, "while editing")
+        input.resignFirstResponder()
+        harness.drain(0.4)
+        XCTAssertEqual(red(), 0x8E / 255.0, accuracy: 0.02, "at rest again")
+    }
+
     /// A drag that starts on a horizontal section: the first movement's
     /// direction decides; a vertical one goes to the list around it.
     func testHorizontalSectionTakesOnlySidewaysDrags() throws {

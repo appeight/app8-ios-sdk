@@ -1162,6 +1162,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                             type: .presentModal(screenId: nextScreen, params: resolvedParams, style: style, detents: action.detents, grabber: action.grabber),
                             transition: zoomTransition
                         )
+                        request.onResult = resultHandler(action, context: context, store: store)
                     } else {
                         request = NavigationRequest(type: .push(screenId: nextScreen, params: resolvedParams), transition: zoomTransition)
                         // A menu item's push of the screen built while the menu was open.
@@ -1187,6 +1188,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                         ),
                         transition: actionTransition
                     )
+                    request.onResult = resultHandler(action, context: context, store: store)
                     let onFailure = action.onFailure?.actions ?? []
                     let failureContext = context ?? getVariableContext()
                     request.onFailure = { [weak self] in
@@ -1197,13 +1199,14 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                 } else if let presentation = action.presentation, presentation != .push {
                     // System modal (sheet / fullScreen / …). Native animation.
                     let modalStyle = presentation.toModalPresentationStyle
-                    let request = NavigationRequest(type: .presentModal(
+                    var request = NavigationRequest(type: .presentModal(
                         screenId: nextScreen,
                         params: resolvedParams,
                         style: modalStyle,
                         detents: action.detents,
                         grabber: action.grabber
                     ))
+                    request.onResult = resultHandler(action, context: context, store: store)
                     NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
                 } else {
                     // Push. A nil transition lets the container apply the screen/app default.
@@ -1248,7 +1251,13 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             }
 
         case .dismiss:
-            let request = NavigationRequest(type: .dismiss)
+            var request = NavigationRequest(type: .dismiss)
+            let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
+            request.result = action.result.map { resolveActionValue($0.value, context: ctx) }
+            if let raw = action.count.map({ resolveActionValue($0.value, context: ctx) }) {
+                let n = (raw as? NSNumber)?.intValue ?? Int("\(raw)") ?? 1
+                request.dismissCount = max(1, n)
+            }
             NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
 
         case .selectTab:
@@ -1416,6 +1425,12 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
 
         case .deletePhoto:
             runDeletePhoto(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()))
+
+        case .readClipboard:
+            runReadClipboard(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
+        case .importImage:
+            runImportImage(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
 
         case .copyToClipboard:
             let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())

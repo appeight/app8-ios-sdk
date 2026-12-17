@@ -62,7 +62,7 @@ final class OperationTests: XCTestCase {
     }
 
     /// The short list asks for more by itself only with `paging`.
-    private func render(load: String = "auto", errorState: Bool = true, paging: Bool = false) throws {
+    private func render(load: String = "auto", errorState: Bool = true, paging: Bool = false, debounce: Double? = nil) throws {
         harness = RenderHarness(dataSource: OpenDataSource())
         harness.service.context.urlSession = StubURLProtocol.session()
         harness.service.operations.define(try JSONDecoder().decode([String: DSL.Model.Operation].self, from: Data(Self.operations.utf8)))
@@ -73,7 +73,7 @@ final class OperationTests: XCTestCase {
             "variables": {
               "team": { "type": "string", "initialValue": "a" },
               "outcome": { "type": "string", "initialValue": "" },
-              "members": { "type": "object", "query": { "operation": "listMembers", "params": { "team": "{{team}}" }, "load": "\(load)" } }
+              "members": { "type": "object", "query": { "operation": "listMembers", "params": { "team": "{{team}}" }, "load": "\(load)"\(debounce.map { ", \"debounce\": \($0)" } ?? "") } }
             },
             "layout": { "width": 390, "height": 844 },
             "children": [ { "id": "list", "type": "collection", "content": {
@@ -138,6 +138,28 @@ final class OperationTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         XCTAssertEqual(StubURLProtocol.sent.count, 2)
         XCTAssertEqual(shown(), ["a1", "a2"])
+    }
+
+    /// `debounce`: changes wait; the last one counts; nothing changes until the call.
+    func testDebouncedParamsLoadOnceWithTheLastValue() throws {
+        try render(debounce: 0.3)
+        waitFor("first load (not debounced)") { status == "loaded" }
+        let calls = StubURLProtocol.sent.count
+        for team in ["b", "c", "d"] {
+            try run(#"{ "type": "updateVariable", "variableName": "team", "value": "\#(team)" }"#)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        }
+        XCTAssertEqual(status, "loaded", "isLoading starts with the call, not with the change")
+        XCTAssertEqual(ids(), ["a1", "a2"], "the old data stays while it waits")
+        XCTAssertEqual(StubURLProtocol.sent.count, calls)
+        waitFor("loaded the last value") { ids() == ["d1", "d2"] }
+        XCTAssertEqual(StubURLProtocol.sent.count, calls + 1, "one call for the three changes")
+
+        // Back to the loaded value before the wait ends: no call.
+        try run(#"{ "type": "updateVariable", "variableName": "team", "value": "e" }"#)
+        try run(#"{ "type": "updateVariable", "variableName": "team", "value": "d" }"#)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertEqual(StubURLProtocol.sent.count, calls + 1)
     }
 
     func testChangedParamsStartOverAndDropTheOldAnswer() throws {

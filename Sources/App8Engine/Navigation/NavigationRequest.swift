@@ -62,6 +62,14 @@ public struct NavigationRequest {
     /// screen) calls this instead: the action's `onFailure`.
     var onFailure: (@MainActor () -> Void)?
 
+    /// `.presentModal`: the opening action's `onResult` (navigation.md,
+    /// "Result from a modal"), called once with the result when it closes.
+    var onResult: (@MainActor (Any?) -> Void)?
+
+    /// `.dismiss`: the result for the opener, and how many modals close.
+    var result: Any?
+    var dismissCount = 1
+
     public init(type: NavigationRequestType) {
         self.type = type
         self.transition = nil

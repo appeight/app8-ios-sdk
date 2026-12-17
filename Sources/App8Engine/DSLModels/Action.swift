@@ -200,6 +200,16 @@ extension DSL.Model {
         /// deletePhoto: the `photo://` reference (expression).
         var ref: String?
 
+        /// dismiss: the value handed to the action that opened the modal (`onResult`, 0.7.27).
+        var result: AnyCodableValue?
+        /// dismiss: how many modals to close, from the top (default 1, 0.7.27).
+        var count: AnyCodableValue?
+        /// navigation presenting a modal: runs with `result` once the modal has closed (0.7.27).
+        var onResult: ActionList?
+
+        /// readClipboard: `true` only tells which kinds the clipboard holds, without the paste prompt (0.7.27).
+        var check: AnyCodableValue?
+
         /// wait: the delay in seconds (number or expression).
         var seconds: AnyCodableValue?
         /// wait: a name; a wait with the same id on the same screen starts again.
@@ -323,6 +333,8 @@ extension DSL.Model {
             case copyToClipboard          // `value` onto the system clipboard
             case share                    // System share sheet with `items`; onSuccess / onCancel
             case wait                     // `then` after `seconds`; same `id` restarts
+            case readClipboard            // The clipboard's text, link and picture; onSuccess sees `clipboard` (0.7.27)
+            case importImage              // A picture from an https address into the photo store; onSuccess sees `photo` (0.7.27)
 
             /// Variable-store actions run by `VariableActionHandler`.
             var isVariableAction: Bool {
