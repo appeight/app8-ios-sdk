@@ -243,19 +243,36 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             if let scroll = current as? CScrollViewView {
                 return scroll.scrollsVertically
             }
+            // In a cell whose height comes from its content (collections.md,
+            // "Nested Collections"): it sizes to its content as well.
+            if let cell = current as? CCollectionCell { return cell.heightFollowsContent }
             if current is UICollectionView || current is UITableView { return false }
             view = current.superview
         }
         return false
     }
 
-    /// `layout.height`, a `top` + `bottom` pair or a height constraint.
+    /// In a cell whose height comes from its content: pins to its top and
+    /// bottom give the collection no height there.
+    private var isInContentSizedCell: Bool {
+        var view = renderSuperview ?? superview
+        while let current = view {
+            if let cell = current as? CCollectionCell { return cell.heightFollowsContent }
+            if current is UICollectionView || current is UITableView || current is CScrollViewView { return false }
+            view = current.superview
+        }
+        return false
+    }
+
+    /// `layout.height`, a `top` + `bottom` pair or a height constraint
+    /// (in a content-sized cell only `height` and a height constraint).
     private var hasOwnHeight: Bool {
         guard let layout = viewModel?.component.layout else { return false }
         if layout.height != nil { return true }
-        if layout.top != nil && layout.bottom != nil { return true }
+        let pinsGiveHeight = !isInContentSizedCell
+        if pinsGiveHeight, layout.top != nil && layout.bottom != nil { return true }
         let attributes = Set((layout.constraints ?? []).map(\.type))
-        return attributes.contains(.height) || (attributes.contains(.top) && attributes.contains(.bottom))
+        return attributes.contains(.height) || (pinsGiveHeight && attributes.contains(.top) && attributes.contains(.bottom))
     }
 
     /// The superview handed to `configure` (the view may not be added yet).
@@ -1482,6 +1499,17 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
 
     /// Whether the section's cells take the width of their content: the collection's own horizontal
     /// layout, or a horizontal section with `itemWidth: "auto"`.
+    /// Whether a cell's height comes from its content: no fixed item height,
+    /// not a page or a `fill` item, and the section is not a horizontal row.
+    private func cellHeightFollowsContent(inSection section: Int) -> Bool {
+        guard let viewModel, !isVerticalFullFrame else { return false }
+        let layout = viewModel.component.properties.layout
+        if layout?.type == .horizontal { return false }
+        let own = sectionLayout(at: section)
+        if own?.type == .horizontal { return false }
+        return (own?.itemHeight ?? layout?.itemHeight) == nil
+    }
+
     private func cellsSelfSizeWidth(inSection section: Int) -> Bool {
         if cellsSelfSizeWidth { return true }
         guard let layout = sectionLayout(at: section) else { return false }
@@ -2306,6 +2334,7 @@ extension CCollectionView: UICollectionViewDataSource {
             return collectionView.dequeueReusableCell(withReuseIdentifier: CCollectionCell.reuseId, for: indexPath)
         }
         cell.selfSizesWidth = cellsSelfSizeWidth(inSection: indexPath.section)
+        cell.heightFollowsContent = cellHeightFollowsContent(inSection: indexPath.section)
         cell.flowSizing = isFlow
             ? CCollectionCell.FlowSizing(
                 lineWidth: { [weak self] in self?.flowLineWidth() },

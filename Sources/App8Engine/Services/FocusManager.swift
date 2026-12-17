@@ -24,6 +24,19 @@ final class FocusManager {
 
     private(set) var currentFocusId: String?
 
+    /// The focused field's view.
+    var focusedView: UIView? { currentFocusId.flatMap { focusables[$0]?.value } }
+
+    /// The id a field's view is registered under.
+    func registeredFocusId(of view: UIView) -> String? {
+        focusables.first { $0.value.value === view }?.key
+    }
+
+    /// The views of the registered focusable fields, other than the focused one.
+    var otherFocusableViews: [UIView] {
+        focusables.compactMap { id, box in id == currentFocusId ? nil : box.value }
+    }
+
     private let focusChangeSubject = PassthroughSubject<String?, Never>()
     var focusChange: AnyPublisher<String?, Never> {
         focusChangeSubject.eraseToAnyPublisher()

@@ -38,7 +38,17 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
     }
 
     func resignFocus() {
+        resigningOnPurpose = true
         textView.resignFirstResponder()
+        resigningOnPurpose = false
+    }
+
+    /// A blur the app asked for: a menu that is open does not hold the focus then.
+    private var resigningOnPurpose = false
+
+    /// An opening or open menu leaves the focus here (MenuPresence).
+    func textViewShouldEndEditing(_ textView: UITextView) -> Bool {
+        resigningOnPurpose || !MenuPresence.isOpen
     }
 
     // MARK: - Setup
