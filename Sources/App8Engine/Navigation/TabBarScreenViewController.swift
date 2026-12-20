@@ -251,7 +251,7 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
         guard let raw, !raw.isEmpty else { return nil }
         guard raw.contains("{{") else { return UIColor(withHexString: raw) }
         let variables = VariableContext(store: appService.appVariableStore)
-        let value = ((try? PropertyResolver().resolveToString(raw, context: variables)) ?? "")
+        let value = ((try? PropertyResolver(translationStore: context.translationStore).resolveToString(raw, context: variables)) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard DSL.Model.Style.Color.Hex.isValidHexString(value), let color = UIColor(withHexString: value) else {
             context.logger.warning("style.color.invalid: '\(raw)' resolved to '\(value)', not a hex color — field left unset. tabBarScreen")
@@ -295,7 +295,7 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
             navController.setViewControllers([TabPlaceholderViewController(clear: context.appBackground != nil)], animated: false)
 
             navController.tabBarItem = UITabBarItem(
-                title: tab.label,
+                title: tabLabel(tab),
                 image: UIImage(systemName: tab.icon),
                 selectedImage: UIImage(systemName: "\(tab.icon).fill")
             )
@@ -369,7 +369,7 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
     /// The styled bar's items: the tabs shown, badges kept.
     private func styledItems() -> [StyledTabBarView.Item] {
         tabIds.compactMap { id in
-            tabBarContent.tabs.first { $0.id == id }.map { StyledTabBarView.Item(id: $0.id, label: $0.label, icon: $0.icon, badge: styledBadges[$0.id]) }
+            tabBarContent.tabs.first { $0.id == id }.map { StyledTabBarView.Item(id: $0.id, label: tabLabel($0), icon: $0.icon, badge: styledBadges[$0.id]) }
         }
     }
 
@@ -584,8 +584,15 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
         }
     }
 
+    /// A tab's label: plain text, or a translation key / expression (`DSLText`) resolved against app variables in the active locale.
+    private func tabLabel(_ tab: DSL.Model.Tab) -> String {
+        guard tab.label.contains("{{") else { return tab.label }
+        let variables = VariableContext(store: appService.appVariableStore)
+        return (try? PropertyResolver(translationStore: context.translationStore).resolveToString(tab.label, context: variables)) ?? tab.label
+    }
+
     private func updateBadges() {
-        let resolver = PropertyResolver()
+        let resolver = PropertyResolver(translationStore: context.translationStore)
         let variables = VariableContext(store: appService.appVariableStore)
         for tab in tabBarContent.tabs {
             guard let raw = tab.badge, let nav = tabNavigationControllers[tab.id] else { continue }
