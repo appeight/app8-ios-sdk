@@ -164,7 +164,7 @@ extension DSL.Model {
         init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             id = try c.decode(String.self, forKey: .id)
-            label = try c.decode(String.self, forKey: .label)
+            label = try c.decode(DSLText.self, forKey: .label).wrappedValue
             icon = try c.decode(String.self, forKey: .icon)
             screen = try c.decode(String.self, forKey: .screen)
             badge = try c.decodeIfPresent(String.self, forKey: .badge)
