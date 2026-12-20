@@ -108,6 +108,29 @@ final class ImageLoader {
         return data
     }
 
+    // MARK: - Images served by the data source
+
+    /// A data-source image (`getAsset`) decoded earlier, by asset id and name:
+    /// lets an image built again (the same picture on the next screen, a
+    /// list pushed after the one it was opened from) show in the pass that
+    /// builds it, so it is there in the first frame of a push.
+    func cachedAsset(id: String?, name: String?) -> UIImage? {
+        guard let key = Self.assetKey(id: id, name: name) else { return nil }
+        return imageCache.object(forKey: key as NSString)
+    }
+
+    func storeAsset(_ image: UIImage, id: String?, name: String?) {
+        guard let key = Self.assetKey(id: id, name: name) else { return }
+        imageCache.setObject(image, forKey: key as NSString, cost: Self.estimatedCost(of: image))
+    }
+
+    /// Asset keys cannot collide with URL keys: they start with a scheme no URL uses here.
+    nonisolated static func assetKey(id: String?, name: String?) -> String? {
+        let id = id?.isEmpty == false ? id : nil, name = name?.isEmpty == false ? name : nil
+        guard id != nil || name != nil else { return nil }
+        return "app8-asset:\(id ?? "")|\(name ?? "")"
+    }
+
     /// Clear both data and decoded image caches.
     func clearCache() {
         dataCache.removeAllObjects()
@@ -124,8 +147,8 @@ final class ImageLoader {
     /// returns nil for formats it does not prepare (an indexed-colour PNG, as
     /// image CDNs serve for flat artwork); those are drawn into a bitmap
     /// instead, so the image still shows.
-    static func decodeForDisplay(data: Data) async -> UIImage? {
-        guard let image = UIImage(data: data) else { return nil }
+    static func decodeForDisplay(data: Data, name: String? = nil) async -> UIImage? {
+        guard let image = UIImage(data: data, scale: pixelScale(ofAssetName: name)) else { return nil }
         if let prepared = await image.byPreparingForDisplay() { return prepared }
         return await Task.detached(priority: .userInitiated) {
             let format = UIGraphicsImageRendererFormat()
@@ -134,6 +157,17 @@ final class ImageLoader {
                 image.draw(at: .zero)
             }
         }.value
+    }
+
+    /// A bundled file whose name ends in `@2x` or `@3x` (before its extension)
+    /// holds that many pixels per point (assets.md, Pixel scale); 1 otherwise.
+    nonisolated static func pixelScale(ofAssetName name: String?) -> CGFloat {
+        guard let name else { return 1 }
+        let base = (name as NSString).lastPathComponent
+        let stem = base.range(of: #"\.[A-Za-z0-9]+$"#, options: .regularExpression).map { String(base[..<$0.lowerBound]) } ?? base
+        if stem.hasSuffix("@3x") { return 3 }
+        if stem.hasSuffix("@2x") { return 2 }
+        return 1
     }
 
     /// Downsample image data to a target point size during decode.

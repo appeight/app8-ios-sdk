@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import SafariServices
 import UIKit
+import StoreKit
 
 /// Abstract protocol for component view models - enables ViewModel reuse in collections
 @MainActor
@@ -92,6 +93,18 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
 
     let component: Component
     unowned let service: ComponentService
+    /// The same service, weak: callbacks that UIKit can deliver after the screen's
+    /// service is gone (a field ending editing as its screen pops, the keyboard
+    /// going down) check it before they reach `service`.
+    private weak var weakService: ComponentService?
+
+    /// Whether `service` is still there, for work that runs after an async hop:
+    /// `service` is unowned, and a screen's service can go before a view
+    /// holding this view model does. Read it before the hop, call it after.
+    func serviceLiveness() -> () -> Bool {
+        weak var held: ComponentService? = weakService
+        return { held != nil }
+    }
 
     /// Full hierarchical path for this component (e.g., "parent.child.grandchild")
     /// Used for scoped childStates resolution in template instances
@@ -139,6 +152,36 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
 
     var layout: AnyPublisher<DSL.Model.Layout?, Never> {
         stateManager.effectiveLayout
+            .map { [weak self] layout -> AnyPublisher<DSL.Model.Layout?, Never> in
+                guard let self, let layout, layout.hasLiveConstants else { return Just(layout).eraseToAnyPublisher() }
+                return self.liveConstants(of: layout)
+            }
+            .switchToLatest()
+            .eraseToAnyPublisher()
+    }
+
+    /// A layout with constraint constants that are expressions (layout.md,
+    /// "Live constants"): worked out now, and sent again whenever a variable
+    /// change moves one of them, marked with how the change animates (the
+    /// constant's own `animation`, else at once).
+    private func liveConstants(of layout: DSL.Model.Layout) -> AnyPublisher<DSL.Model.Layout?, Never> {
+        var last: [Float?]?
+        return variableStore.anyVariableChanged.prepend("")
+            .compactMap { [weak self] _ -> DSL.Model.Layout?? in
+                guard let self else { return nil }
+                var resolved = layout.resolvingConstants { self.resolvePropertyToFloat($0) }
+                let values = resolved.liveConstantValues
+                guard values != last else { return nil }
+                if let previous = last {
+                    // The animation of the first constant that moved.
+                    let old = layout.constraints?.filter { $0.constantExpression != nil } ?? []
+                    let moved = zip(old.indices, zip(previous, values)).first { $0.1.0 != $0.1.1 }.map { old[$0.0] }
+                    resolved.liveConstantChange = .init(animation: moved?.constantAnimation?.inlineOrNil)
+                }
+                last = values
+                return .some(resolved)
+            }
+            .eraseToAnyPublisher()
     }
 
     /// Layout combined with variable changes - use this for expression-based dimensions
@@ -304,6 +347,25 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
     var componentService: ComponentService? { service }
 
     /// Context-menu item / preview-tap actions, in this component's scope.
+    /// The view an action sheet points at: the component named by `anchor`
+    /// (an expression is resolved), else the component that ran the action.
+    /// Nil when neither is on screen (the sheet then comes from the bottom).
+    func actionSheetSource(_ anchor: String?, context: VariableContext, in root: UIView? = nil) -> UIView? {
+        guard let window = root ?? (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.keyWindow else { return nil }
+        let named = anchor.map { $0.contains("{{") ? ((try? propertyResolver.resolveToString($0, context: context)) ?? $0) : $0 }
+        if let named, !named.isEmpty { return PopupAnchor.componentView(named, in: window) }
+        var own: UIView?
+        var byId: UIView?
+        func visit(_ view: UIView) {
+            guard own == nil, !view.isHidden, view.alpha > 0.01 else { return }
+            if let host = view as? ContextMenuHost, host.contextMenuViewModel === self { own = view; return }
+            if byId == nil, view.accessibilityIdentifier == componentPath.split(separator: ".").last.map(String.init), view.bounds.width > 0 { byId = view }
+            view.subviews.forEach(visit)
+        }
+        visit(window)
+        return own ?? byId
+    }
+
     func executeContextMenuActions(_ actions: [DSL.Model.Action]) {
         for action in actions { executeAction(action) }
     }
@@ -351,6 +413,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         }
         self.component = c
         self.service = service
+        self.weakService = service
         self.componentPath = componentPath
 
         let parent = parentVariableStore ?? service.appVariableStore
@@ -398,10 +461,20 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             } catch {
                 service.context.logger.error("Failed to define variables for '\(componentPath)': \(error)")
             }
+            // `onChange` (variables.md): run here, in this component's scope.
+            for c in VariableChangeActions.observe(effectiveDefinitions, in: variableStore, run: { [weak self] actions, scope in
+                for action in actions { self?.executeAction(action, context: scope) }
+            }) { cancellables.insert(c) }
             // After every variable exists: the params may read them.
             for (name, definition) in variables {
                 guard let query = definition.query else { continue }
-                service.queries.start(name: name, definition: query, store: variableStore)
+                let path = componentPath, logger = service.context.logger
+                service.queries.start(name: name, definition: query, store: variableStore, runCallbacks: { [weak self] actions, names in
+                    // Only while the screen lives (operations.md, "Query callbacks").
+                    guard let self, self.serviceLiveness()() else { return }
+                    let context = names.reduce(self.getVariableContext()) { $0.overlaying($1.key, value: $1.value) }
+                    for action in actions { self.executeAction(action, context: context, store: self.variableStore) }
+                }, log: { [weak logger] in logger?.warning("query.callbackLoop: \($0). componentPath='\(path)'") })
             }
             // `reloadDatasource` refreshes these later.
             for (name, definition) in datasourceSources {
@@ -543,6 +616,26 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
     /// the gesture view's own coordinate space (translation/location in points,
     /// velocity in points/sec). This is a continuous *binding*, not an action
     /// trigger — it intentionally does not route through analytics.
+    /// `gestures.pan.onBegan` / `onChanged` / `onEnded` (gestures.md, "Pan
+    /// actions"): runs the list with `pan` in scope: `pan.x`, `pan.y` (the
+    /// touch in the view), `pan.translation.x/y`, `pan.velocity.x/y`.
+    func runPanActions(_ phase: DSL.Model.Gestures.Pan.Phase, translation: CGPoint, velocity: CGPoint, location: CGPoint) {
+        guard let pan = component.gestures?.pan else { return }
+        let list: [DSL.Model.Action]?
+        switch phase {
+        case .began: list = pan.onBegan
+        case .changed: list = pan.onChanged
+        case .ended: list = pan.onEnded
+        }
+        guard let list, !list.isEmpty else { return }
+        let value: [String: Any] = [
+            "x": Double(location.x), "y": Double(location.y),
+            "translation": ["x": Double(translation.x), "y": Double(translation.y)],
+            "velocity": ["x": Double(velocity.x), "y": Double(velocity.y)],
+        ]
+        executeActions(list, scope: ["pan": value], label: "pan")
+    }
+
     func applyPanGesture(translation: CGPoint, velocity: CGPoint, location: CGPoint) {
         guard let pan = component.gestures?.pan else { return }
         // Coalesce all bound quantities into one store transaction so dependent
@@ -843,6 +936,23 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         stateManager.currentStateNameValue
     }
 
+    /// The state a text input had before its `disabled` state (text-field.md, Disabled look).
+    private var stateBeforeDisabled: String??
+
+    /// A text field or text view whose `isEnabled` is false shows its state
+    /// named `disabled`, when it has one; a focused one takes it once it loses
+    /// the focus. Enabled again, it goes back to the state it had.
+    func followDisabledState(enabled: Bool, focused: Bool) {
+        guard component.states?["disabled"] != nil else { return }
+        if !enabled, !focused, currentStateName != "disabled" {
+            stateBeforeDisabled = .some(currentStateName)
+            setState("disabled", animated: true)
+        } else if enabled, currentStateName == "disabled", let before = stateBeforeDisabled {
+            stateBeforeDisabled = nil
+            setState(before ?? component.defaultStateName.flatMap { $0.contains("{{") ? resolvePropertyToString($0) : $0 }, animated: true)
+        }
+    }
+
     // MARK: - Trigger API
 
     /// Fire a trigger - looks up state name in component.triggers
@@ -863,7 +973,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             case .timer:
                 startTimer(for: event)
             case .appear:
-                executeAction(event.action)
+                for action in event.actions { executeAction(action) }
             case .disappear:
                 break // handled by cancelEventTriggers
             }
@@ -875,7 +985,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         // Fire disappear events before cancelling.
         if let events = component.onEvent {
             for event in events where event.event == .disappear {
-                executeAction(event.action)
+                for action in event.actions { executeAction(action) }
             }
         }
 
@@ -890,10 +1000,10 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         let initialDelay = event.delay ?? 0
         let repeats = event.repeats ?? false
         let interval = event.interval ?? event.delay ?? 1.0
-        let action = event.action
+        let actions = event.actions
 
         if initialDelay == 0 {
-            runTimerTick(action)
+            runTimerTick(actions)
 
             if repeats {
                 let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] timer in
@@ -902,7 +1012,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                         return
                     }
                     Task { @MainActor in
-                        self.runTimerTick(action)
+                        self.runTimerTick(actions)
                     }
                 }
                 activeTimers.append(timer)
@@ -911,7 +1021,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             let timer = Timer.scheduledTimer(withTimeInterval: initialDelay, repeats: false) { [weak self] _ in
                 guard let self = self else { return }
                 Task { @MainActor in
-                    self.runTimerTick(action)
+                    self.runTimerTick(actions)
 
                     if repeats && !self.activeTimers.isEmpty {
                         let repeatTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] timer in
@@ -920,7 +1030,7 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                                 return
                             }
                             Task { @MainActor in
-                                self.runTimerTick(action)
+                                self.runTimerTick(actions)
                             }
                         }
                         self.activeTimers.append(repeatTimer)
@@ -932,9 +1042,9 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
     }
 
     /// A `timer` tick: refresh `now()` / `today()` readers, then run the action.
-    private func runTimerTick(_ action: DSL.Model.Action) {
+    private func runTimerTick(_ actions: [DSL.Model.Action]) {
         service.appVariableStore.pulseClock()
-        executeAction(action)
+        for action in actions { executeAction(action) }
     }
 
     /// Expand an action's transition reference into its concrete resolved form,
@@ -963,6 +1073,8 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
     /// with the same store and an extended `context`, so every action type
     /// works at every depth.
     func executeAction(_ action: DSL.Model.Action, context: VariableContext? = nil, store: VariableStoreProtocol? = nil) {
+        // A text typed in the last 50 ms reaches its bound variable first.
+        BoundTextWriter.flushAll()
         if action.type.isVariableAction {
             let targetStore = store ?? variableStore
             let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
@@ -1005,6 +1117,12 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
 
         case .request:
             runRequest(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
+        case .cancelRequest:
+            let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
+            if let raw = action.id, !raw.isEmpty {
+                RequestRegistry.of(service.context).cancel(id: "\(resolveActionValue(raw, context: ctx))")
+            }
 
         case .runOperation:
             runOperation(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
@@ -1087,15 +1205,25 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                             type: .presentModal(screenId: nextScreen, params: resolvedParams, style: style, detents: action.detents, grabber: action.grabber),
                             transition: zoomTransition
                         )
+                        request.appBackground = action.appBackground
+                        request.onResult = resultHandler(action, context: context, store: store)
                     } else {
                         request = NavigationRequest(type: .push(screenId: nextScreen, params: resolvedParams), transition: zoomTransition)
+                        request.overTabs = action.over == "tabs"
                         // A menu item's push of the screen built while the menu was open.
                         request.preparedScreen = service.context.takePreparedPush(screenId: nextScreen, params: resolvedParams)
                     }
                     NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
-                } else if let actionTransition, actionTransition.kind != .system, actionTransition.mode == .modal {
+                } else if var actionTransition, actionTransition.kind != .system, actionTransition.mode == .modal {
+                    // An anchored popup's anchor may be an expression.
+                    if var presentation = actionTransition.presentation, var anchor = presentation.anchor {
+                        anchor.component = anchor.component.map { resolveKey($0, context: context) }
+                        anchor.tab = anchor.tab.map { resolveKey($0, context: context) }
+                        presentation.anchor = anchor
+                        actionTransition.presentation = presentation
+                    }
                     // Custom modal — engine-driven transition replaces the system modal.
-                    let request = NavigationRequest(
+                    var request = NavigationRequest(
                         type: .presentModal(
                             screenId: nextScreen,
                             params: resolvedParams,
@@ -1105,24 +1233,35 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                         ),
                         transition: actionTransition
                     )
+                    request.appBackground = action.appBackground
+                    request.onResult = resultHandler(action, context: context, store: store)
+                    let onFailure = action.onFailure?.actions ?? []
+                    let failureContext = context ?? getVariableContext()
+                    request.onFailure = { [weak self] in
+                        guard let self else { return }
+                        for child in onFailure { self.executeAction(child, context: failureContext, store: store) }
+                    }
                     NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
                 } else if let presentation = action.presentation, presentation != .push {
                     // System modal (sheet / fullScreen / …). Native animation.
                     let modalStyle = presentation.toModalPresentationStyle
-                    let request = NavigationRequest(type: .presentModal(
+                    var request = NavigationRequest(type: .presentModal(
                         screenId: nextScreen,
                         params: resolvedParams,
                         style: modalStyle,
                         detents: action.detents,
                         grabber: action.grabber
                     ))
+                    request.appBackground = action.appBackground
+                    request.onResult = resultHandler(action, context: context, store: store)
                     NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
                 } else {
                     // Push. A nil transition lets the container apply the screen/app default.
-                    let request = NavigationRequest(
+                    var request = NavigationRequest(
                         type: .push(screenId: nextScreen, params: resolvedParams),
                         transition: actionTransition
                     )
+                    request.overTabs = action.over == "tabs"
                     NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
                 }
                 didPost = true
@@ -1160,19 +1299,29 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
             }
 
         case .dismiss:
-            let request = NavigationRequest(type: .dismiss)
+            var request = NavigationRequest(type: .dismiss)
+            let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
+            request.result = action.result.map { resolveActionValue($0.value, context: ctx) }
+            if let raw = action.count.map({ resolveActionValue($0.value, context: ctx) }) {
+                let n = (raw as? NSNumber)?.intValue ?? Int("\(raw)") ?? 1
+                request.dismissCount = max(1, n)
+            }
             NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
 
         case .selectTab:
-            // `tabId` may be an expression (`{{item.id}}` in a tab bar template).
-            let tabId = action.tabId.map { $0.contains("{{") ? resolvePropertyToString($0) : $0 }
-            let request = NavigationRequest(type: .selectTab(index: action.tabIndex, id: tabId))
+            // `tabId` may be an expression (`{{item.id}}` in a tab bar template,
+            // `{{…pan.x…}}` in a pan's actions): resolved in the action's scope.
+            let tabId = action.tabId.map { raw -> String in
+                guard raw.contains("{{") else { return raw }
+                return (try? propertyResolver.resolveToString(raw, context: context ?? getVariableContext())) ?? raw
+            }
+            var request = NavigationRequest(type: .selectTab(index: action.tabIndex, id: tabId))
+            request.reselect = action.reselect == true
             NotificationCenter.default.post(name: .app8NavigationRequest, object: request)
 
         case .focus:
             if let targetId = action.target {
-                let fullPath = targetId.contains(".") ? targetId : "\(componentPath).\(targetId)"
-                service.context.focusManager.focus(id: fullPath)
+                service.context.focusManager.focus(target: targetId, from: componentPath)
             }
 
         case .focusNext:
@@ -1184,27 +1333,44 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         case .dismissKeyboard:
             service.context.focusManager.dismissKeyboard()
 
-        case .showAlert:
-            let title = action.alertTitle.map { resolvePropertyToString($0) }
-            let message = action.alertMessage.map { resolvePropertyToString($0) }
-            let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        case .requestReview:
+            // actions.md, "Request review": the system decides whether the prompt shows (it may show nothing).
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            if let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first {
+                AppStore.requestReview(in: scene)
+            }
 
-            if let alertActions = action.alertActions {
-                for alertAction in alertActions {
-                    let style: UIAlertAction.Style
-                    switch alertAction.style {
-                    case .cancel: style = .cancel
-                    case .destructive: style = .destructive
-                    default: style = .default
-                    }
-                    alert.addAction(UIAlertAction(title: alertAction.title, style: style) { [weak self] _ in
-                        for followUp in alertAction.actions {
-                            self?.executeAction(followUp)
-                        }
-                    })
+        case .showAlert:
+            let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
+            let title = action.alertTitle.map { AlertButtons.text($0, ctx) { [weak self] raw, scope in self?.resolveProperty(raw, context: scope) ?? raw } }
+            let message = action.alertMessage.map { AlertButtons.text($0, ctx) { [weak self] raw, scope in self?.resolveProperty(raw, context: scope) ?? raw } }
+            // `style: "actionSheet"` (actions.md, Action sheet): iOS 26 draws it as a
+            // popover pointing at its anchor (the component that ran the action by default).
+            let asSheet = action.style?.value == "actionSheet"
+            let alert = UIAlertController(title: title, message: message, preferredStyle: asSheet ? .actionSheet : .alert)
+            if asSheet, let pop = alert.popoverPresentationController, let source = actionSheetSource(action.anchor?.component, context: ctx) {
+                pop.sourceView = source
+                pop.sourceRect = source.bounds
+            }
+
+            let buttons = AlertButtons.make(action.alertActions?.items ?? [], context: ctx) { [weak self] raw, scope in
+                self?.resolveProperty(raw, context: scope) ?? raw
+            }
+            for button in buttons {
+                let style: UIAlertAction.Style
+                switch button.style {
+                case .cancel: style = .cancel
+                case .destructive: style = .destructive
+                default: style = .default
                 }
-            } else {
-                alert.addAction(UIAlertAction(title: "OK", style: .default))
+                alert.addAction(UIAlertAction(title: button.title, style: style) { [weak self] _ in
+                    for followUp in button.actions {
+                        self?.executeAction(followUp, context: button.context, store: store)
+                    }
+                })
+            }
+            if buttons.isEmpty {
+                alert.addAction(UIAlertAction(title: asSheet ? "Cancel" : "OK", style: asSheet ? .cancel : .default))
             }
 
             if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
@@ -1232,6 +1398,9 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                 UISelectionFeedbackGenerator().selectionChanged()
             }
 
+        case .openURL where action.returnURL != nil:
+            runWebFlow(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
         case .openURL:
             if let urlString = action.url {
                 let resolved = context.map { "\(resolveProperty(urlString, context: $0))" } ?? resolvePropertyToString(urlString)
@@ -1244,6 +1413,10 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                         locale: currentLocale,
                         properties: ["url": resolved]
                     ))
+                }
+                // A link of the app's own `linkHosts` that a route opens (routes.md).
+                if let url = URL(string: resolved), service.context.router?.openIfAppLink(url) == true {
+                    return
                 }
                 if let url = URL(string: resolved) {
                     let presentation = action.urlPresentation ?? .external
@@ -1263,6 +1436,19 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                         }
                     }
                 }
+            }
+
+        case .flow:
+            runFlow(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()))
+
+        case .openRoute:
+            guard let raw = action.path, !raw.isEmpty else {
+                service.context.logger.warning("openRoute without 'path' — ignored. componentPath='\(componentPath)'")
+                return
+            }
+            let path = raw.contains("{{") ? "\(resolveProperty(raw, context: context))" : raw
+            if service.context.router?.open(path: path) != true {
+                service.context.logger.debug("openRoute: no route for '\(path)'")
             }
 
         case .emit:
@@ -1293,11 +1479,60 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
                 }
             }
 
+        case .requestPermission:
+            runRequestPermission(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
+        case .openSettings:
+            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+
         case .capturePhoto:
             runCapturePhoto(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
 
+        case .takePhoto:
+            runTakePhoto(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
+        case .startRecording:
+            runStartRecording(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
+        case .seekVideo:
+            runSeekVideo(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()))
+
+        case .stopRecording:
+            runStopRecording(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()))
+
+        case .captureVideo:
+            runCaptureVideo(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
         case .deletePhoto:
             runDeletePhoto(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()))
+
+        case .readClipboard:
+            runReadClipboard(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
+        case .importImage:
+            runImportImage(action, context: context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext()), store: store)
+
+        case .copyToClipboard:
+            let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
+            if let text = SystemActions.clipboardText(action.value.map { resolveActionValue($0.value, context: ctx) }) {
+                SystemActions.writeClipboard(text)
+            }
+
+        case .share:
+            let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
+            runShare(action, context: ctx, store: store)
+
+        case .wait:
+            let ctx = context ?? (store.map { VariableContext(store: $0) } ?? getVariableContext())
+            let seconds = SystemActions.seconds(action.seconds.map { resolveActionValue($0.value, context: ctx) })
+            let then = action.then?.actions ?? []
+            // scope "app": not tied to the screen (the call holds this view model), ends with the session.
+            let appScope = action.scope == .app
+            let kept: AnyObject? = appScope ? self : nil
+            let generation = App8Session.generation
+            WaitTimers.start(id: action.id, screen: appScope ? service.appVariableStore : screenScopeStore, seconds: seconds) { [weak self] in
+                guard let self, kept != nil || !appScope, App8Session.generation == generation else { return }
+                for next in then { self.executeAction(next, context: ctx, store: store) }
+            }
 
         case .executeFunction, .complete:
             break
@@ -1340,55 +1575,8 @@ class CBaseViewModel<Component: DSL.Model.Component.EntityContent & DSL.Model.St
         }
     }
 
-    /// `request`: an HTTP call through the host's `prepareRequest` hook. The
-    /// rest of the action list does not wait for it. On completion
-    /// `resultVariable` is written, then `onSuccess` (2xx) or `onError`
-    /// (anything else; status 0 = network failure, timeout or host rejection)
-    /// run with `response` (`{ status, body, headers }`) in scope. When this
-    /// component is gone by then, the callbacks are dropped; an app-scope
-    /// `resultVariable` is still written.
-    private func runRequest(_ action: DSL.Model.Action, context: VariableContext, store: VariableStoreProtocol?) {
-        guard let rawURL = action.url else {
-            service.context.logger.warning("request without 'url' — ignored. componentPath='\(componentPath)'")
-            return
-        }
-        let urlString = "\(resolveActionValue(rawURL, context: context))"
-        let headers = (action.headers ?? [:]).mapValues { "\(resolveActionValue($0, context: context))" }
-        let body = action.body.map { resolveActionValue($0.value, context: context) }
-        let request = ActionHTTPRequest.make(method: action.method, url: urlString, headers: headers, body: body)
-        if request == nil {
-            service.context.logger.warning("request: '\(urlString)' is not an absolute http(s) URL. componentPath='\(componentPath)'")
-        }
-        let resultVariable = action.resultVariable.flatMap { $0.isEmpty ? nil : $0 }
-        let onSuccess = action.onSuccess?.actions ?? []
-        let onError = action.onError?.actions ?? []
-        let dataSource = service.dataSource
-        let session = service.context.urlSession
-        let appStore = service.appVariableStore
-        let logger = service.context.logger
-        Task { @MainActor [weak self] in
-            let response = await ActionHTTPRequest.perform(request, session: session) { try await dataSource.prepareRequest($0) }
-            let value = response.dictionary
-            guard let self else {
-                // The component is gone: drop the callbacks, keep app state.
-                if let resultVariable, appStore.hasVariable(name: resultVariable) {
-                    try? appStore.setValue(name: resultVariable, value: value)
-                }
-                return
-            }
-            if let resultVariable {
-                do {
-                    try (store ?? self.variableStore).setValue(name: resultVariable, value: value)
-                } catch {
-                    logger.error("request: could not write resultVariable '\(resultVariable)': \(error)")
-                }
-            }
-            let scoped = context.overlaying("response", value: value)
-            for child in response.isSuccess ? onSuccess : onError {
-                self.executeAction(child, context: scoped, store: store)
-            }
-        }
-    }
+    // `request` and `cancelRequest`: CBaseViewModel+Requests.swift.
+
 }
 
 // MARK: - Operations
@@ -1403,8 +1591,11 @@ extension CBaseViewModel {
         let params = (action.params ?? [:]).mapValues { resolveActionValue($0.value, context: context) }
         let resultVariable = action.resultVariable.flatMap { $0.isEmpty ? nil : $0 }
         let appStore = service.appVariableStore, runner = service.operations, logger = service.context.logger
+        let session = App8Session.generation
         Task { @MainActor [weak self] in
             let answer = await runner.run(name, params: params)
+            // An answer for the account before the session ended writes and runs nothing.
+            guard App8Session.generation == session else { return }
             let ok = answer.response.isSuccess
             if ok, let resultVariable {
                 // As for `request`: a gone screen still writes app state.

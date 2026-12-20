@@ -23,7 +23,27 @@ extension DSL.Model {
         /// Whether the timer should repeat (for timer events)
         let repeats: Bool?
 
-        /// The action to execute when the event fires
-        let action: Action
+        /// The actions to run when the event fires, in order: `action` is one
+        /// action or a list, as on every trigger. A list used to fail to decode
+        /// and the whole `onEvent` was dropped without a word.
+        let actions: [Action]
+
+        /// The first action (callers that walk a single action).
+        var action: Action { actions[0] }
+
+        enum CodingKeys: String, CodingKey { case event, delay, interval, repeats, action }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            event = try c.decode(EventType.self, forKey: .event)
+            delay = try c.decodeIfPresent(Double.self, forKey: .delay)
+            interval = try c.decodeIfPresent(Double.self, forKey: .interval)
+            repeats = try c.decodeIfPresent(Bool.self, forKey: .repeats)
+            if let list = try? c.decode([Action].self, forKey: .action), !list.isEmpty {
+                actions = list
+            } else {
+                actions = [try c.decode(Action.self, forKey: .action)]
+            }
+        }
     }
 }

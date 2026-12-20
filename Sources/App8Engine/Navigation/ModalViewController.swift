@@ -5,6 +5,13 @@ import UIKit
 @MainActor
 final class ModalViewController: UIViewController {
 
+    /// The opening action's `onResult` (navigation.md, "Result from a modal").
+    var onResult: (@MainActor (Any?) -> Void)?
+    /// The result a `dismiss` gave for it (nil: closed without one).
+    var pendingResult: Any?
+    /// Closed by a route: `onResult` does not run.
+    var closesWithoutResult = false
+
     private let screenLoader: ScreenLoaderProtocol
     private let appService: App8Service
     private let initialParams: [String: Any]?
@@ -19,12 +26,24 @@ final class ModalViewController: UIViewController {
     /// Called once the modal finished dismissing, however it was dismissed.
     var onDidDismiss: (() -> Void)?
 
+    /// A native sheet with a `"content"` detent: measures the top screen.
+    var contentDetent: SheetContentDetent?
+
+    /// `appBackground: false` on the presentation: no copy of the app background
+    /// behind the modal's screens (the system's sheet material shows). Set before the view loads.
+    var drawsAppBackground = true
+
     /// Owns delegate duties for the modal's own navigation stack (intra-modal
     /// custom push/pop transitions + context notifications).
     private let navTransitionCoordinator = App8NavTransitionCoordinator()
 
     var topScreenViewController: ScreenViewController? {
         navController.topViewController as? ScreenViewController
+    }
+
+    /// The screen the modal was presented with.
+    var rootScreenViewController: ScreenViewController? {
+        navController.viewControllers.first as? ScreenViewController
     }
 
     private let modalId = UUID()
@@ -59,13 +78,16 @@ final class ModalViewController: UIViewController {
 
     /// The modal's top screen decides (its `userInterfaceStyle`) when full screen.
     override var childForStatusBarStyle: UIViewController? { navController }
+    override var childForStatusBarHidden: UIViewController? { navController }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         // Opaque background prevents the previous view showing through during fullScreen transitions.
         // An app background takes its place: a full-screen modal covers the root's copy.
-        view.backgroundColor = context.appBackground == nil ? .black : .clear
-        AppBackgroundView.install(in: view, context: context)
+        // Without it (`appBackground: false`) a system sheet stays clear, so its own material shows.
+        let systemSheet = modalPresentationStyle == .pageSheet || modalPresentationStyle == .formSheet
+        view.backgroundColor = !drawsAppBackground ? (systemSheet ? .clear : .black) : context.appBackground == nil ? .black : .clear
+        if drawsAppBackground { AppBackgroundView.install(in: view, context: context) }
         setupNavigationController()
         subscribeToNavigationRequests()
     }
@@ -94,8 +116,17 @@ final class ModalViewController: UIViewController {
         }
     }
 
+    /// DSL `swipeToDismiss` of the front screen (navigation.md, "A sheet that cannot
+    /// be swiped away"): `isModalInPresentation`, read by UIKit's sheet and by the
+    /// engine's sized sheets, interactive transitions and dimming tap.
+    func updateSwipeToDismiss() {
+        let held = !(topScreenViewController?.swipeToDismiss?() ?? true)
+        if isModalInPresentation != held { isModalInPresentation = held }
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        updateSwipeToDismiss()
         // Install gesture-driven swipe-to-dismiss for interactive custom modals.
         transitionManager?.installInteractiveDismiss(on: view)
     }
@@ -119,8 +150,10 @@ final class ModalViewController: UIViewController {
 
         guard !isHandlingRequest else { return }
 
-        // Only handle requests while this modal is presented.
+        // Only handle requests while this modal is presented, and only the
+        // modal on top: one that presents another modal leaves them to it.
         guard isBeingPresented || presentingViewController != nil else { return }
+        guard presentedViewController == nil || presentedViewController?.isBeingDismissed == true else { return }
 
         // The flow coordinator dismisses modals (and holds later requests until
         // the dismissal is done). From here on this modal is leaving: requests
@@ -185,23 +218,19 @@ final class ModalViewController: UIViewController {
         let screenComponent = try await screenLoader.loadScreen(id: id)
         let screenVC = await appService.renderScreen(screenComponent, screenId: id, params: params.isEmpty ? nil : params)
 
-        // Intra-modal pushes honor an action-level custom transition; otherwise
-        // fall back to UIKit's native push.
-        switch transition?.kind {
-        case .some(.nativeZoom):
-            NativeZoomTransition.push(screenVC, on: navController, transition: transition!, coordinator: navTransitionCoordinator, logger: context.logger)
-        case .some(.custom):
-            navTransitionCoordinator.register(transition, for: screenVC)
-            navController.pushViewController(screenVC, animated: true)
-        case .some(.none):
-            navController.pushViewController(screenVC, animated: false)
-        default:   // .some(.system) or nil → UIKit's native push
-            navController.pushViewController(screenVC, animated: animated)
-        }
+        let resolved = ScreenPush.transition(action: transition, screen: screenVC, context: context)
+        ScreenPush.push(screenVC, on: navController, transition: resolved, coordinator: navTransitionCoordinator, animated: animated, logger: context.logger)
+        updateSwipeToDismiss()
     }
 
     func popScreen(animated: Bool = true) {
         navController.popViewController(animated: animated)
+        updateSwipeToDismiss()
+    }
+
+    func popToRoot() {
+        if navController.viewControllers.count > 1 { navController.popToRootViewController(animated: true) }
+        updateSwipeToDismiss()
     }
 
     func dismissModal(animated: Bool = true) {

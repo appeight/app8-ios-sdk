@@ -13,7 +13,12 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
     /// Navigation controllers for each tab, keyed by tab ID.
     private var tabNavigationControllers: [String: UINavigationController] = [:]
 
+    /// The tabs shown, in order: the ids of `viewControllers` (hidden tabs left out).
     private var tabIds: [String] = []
+    /// Every tab, as declared.
+    private var allTabIds: [String] = []
+    /// Re-reads `tabs[].isHidden` when an app variable changes.
+    private var visibilitySubscription: AnyCancellable?
 
     /// Re-resolves tab `badge` expressions when an app variable changes.
     private var badgeSubscription: AnyCancellable?
@@ -24,6 +29,9 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
     private var styledBarConstraints: [NSLayoutConstraint] = []
 
     override var selectedIndex: Int {
+        willSet {
+            if newValue != selectedIndex, let vc = selectedViewController { fadeOutTab(vc) }
+        }
         didSet {
             styledBar?.select(selectedIndex, animated: true)
             syncEdgeStripeToSelectedTab()
@@ -33,6 +41,9 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
     }
 
     override var selectedViewController: UIViewController? {
+        willSet {
+            if newValue !== selectedViewController, let vc = selectedViewController { fadeOutTab(vc) }
+        }
         didSet {
             syncEdgeStripeToSelectedTab()
             guard let styledBar, let vc = selectedViewController,
@@ -128,7 +139,7 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
         guard let coordinator = navigationController.transitionCoordinator, coordinator.isAnimated,
               let from = coordinator.viewController(forKey: .from),
               !Self.hidesTabBar(at: viewController, in: navigationController),
-              from !== viewController, from.hidesBottomBarWhenPushed || Self.hidesTabBar(at: from, in: navigationController)
+              from !== viewController, from.app8OwnHidesBottomBar || Self.hidesTabBar(at: from, in: navigationController)
         else { return }
         let bar = tabBar
         let offscreen = CGAffineTransform(translationX: 0, y: Self.tabBarSlideDistance(bar, in: view))
@@ -154,12 +165,13 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
         return max(bar.bounds.height, container.bounds.maxY - frame.minY) + 1
     }
 
-    /// UIKit's rule: the bar is hidden while any screen pushed above the root,
-    /// up to and including `viewController`, sets `hidesBottomBarWhenPushed`.
+    /// Whether the bar is hidden with `viewController` on top: its own
+    /// `hidesTabBar` (0.7.27; before, as UIKit, any screen pushed above the
+    /// root up to it). A tab's root always shows the bar.
     static func hidesTabBar(at viewController: UIViewController, in navigationController: UINavigationController) -> Bool {
         let stack = navigationController.viewControllers
-        guard let index = stack.firstIndex(where: { $0 === viewController }) else { return false }
-        return stack[..<(index + 1)].dropFirst().contains { $0.hidesBottomBarWhenPushed || $0.app8HidesTabBar }
+        guard let index = stack.firstIndex(where: { $0 === viewController }), index > 0 else { return false }
+        return viewController.app8OwnHidesBottomBar || viewController.app8HidesTabBar
     }
 
     func navigationController(
@@ -202,6 +214,7 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
 
     /// The selected tab's top screen decides the status bar style.
     override var childForStatusBarStyle: UIViewController? { selectedViewController }
+    override var childForStatusBarHidden: UIViewController? { selectedViewController }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -290,17 +303,17 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
             applyBadgeColors(to: navController.tabBarItem, tab: tab)
 
             tabNavigationControllers[tab.id] = navController
-            tabIds.append(tab.id)
-            viewControllers.append(navController)
+            allTabIds.append(tab.id)
         }
+        tabIds = shownTabIds()
+        viewControllers = tabIds.compactMap { tabNavigationControllers[$0] }
 
         var initialIndex = 0
         if let initialTab = tabBarContent.initialTab,
            let index = tabIds.firstIndex(of: initialTab) {
             initialIndex = index
         }
-        if tabBarContent.tabs.indices.contains(initialIndex) {
-            let initial = tabBarContent.tabs[initialIndex]
+        if tabIds.indices.contains(initialIndex), let initial = tabBarContent.tabs.first(where: { $0.id == tabIds[initialIndex] }) {
             // Errors here fail the setup, as before.
             try await buildTab(initial)
         }
@@ -308,8 +321,56 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
         self.viewControllers = viewControllers
         installStyledBarIfNeeded(selectedIndex: initialIndex)
         bindBadges()
+        bindTabVisibility()
         selectedIndex = initialIndex
         prewarmTabs()
+    }
+
+    // MARK: - Hidden tabs (tab-bar-screen.md, Hidden tabs)
+
+    /// The tabs whose `isHidden` is false now, in declared order. When every
+    /// tab is hidden the first one stays.
+    private func shownTabIds() -> [String] {
+        let resolver = PropertyResolver()
+        let variables = VariableContext(store: appService.appVariableStore)
+        let shown = tabBarContent.tabs.filter { tab in
+            guard let flag = tab.isHidden else { return true }
+            let value: Any? = flag.contains("{{") ? (try? resolver.resolve(flag, context: variables)) : flag
+            return !(BoolCoercion.coerce(value) ?? false)
+        }.map(\.id)
+        return shown.isEmpty ? Array(allTabIds.prefix(1)) : shown
+    }
+
+    private func bindTabVisibility() {
+        guard tabBarContent.tabs.contains(where: { $0.isHidden?.contains("{{") == true }) else { return }
+        visibilitySubscription = appService.appVariableStore.anyVariableChanged
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateTabVisibility() }
+    }
+
+    /// Shows and hides tabs after `isHidden` changed. The selected tab stays
+    /// selected while it is shown; hiding it selects the first tab shown.
+    func updateTabVisibility() {
+        let shown = shownTabIds()
+        guard shown != tabIds else { return }
+        let selectedId = selectedIndex < tabIds.count ? tabIds[selectedIndex] : nil
+        tabIds = shown
+        let index = selectedId.flatMap { shown.firstIndex(of: $0) } ?? 0
+        setViewControllers(shown.compactMap { tabNavigationControllers[$0] }, animated: false)
+        if styledBar != nil, tabBarContent.barStyle?.isEngineDrawn != true { blankSystemItems() }
+        styledBar?.setTabs(styledItems(), selectedIndex: index)
+        if !builtTabs.contains(shown[index]) { Task { @MainActor [weak self] in await self?.ensureTabBuilt(shown[index]) } }
+        selectedIndex = index
+        updateBadges()
+        if edgeStripe != nil { tabNavigationControllers.values.forEach(applyEdgeInsets(in:)) }
+        NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)
+    }
+
+    /// The styled bar's items: the tabs shown, badges kept.
+    private func styledItems() -> [StyledTabBarView.Item] {
+        tabIds.compactMap { id in
+            tabBarContent.tabs.first { $0.id == id }.map { StyledTabBarView.Item(id: $0.id, label: $0.label, icon: $0.icon, badge: styledBadges[$0.id]) }
+        }
     }
 
     /// Builds `tab`'s screen into its navigation controller.
@@ -348,7 +409,7 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
     /// Builds the other tabs one at a time once the first one is showing,
     /// so switching tabs later is instant.
     private func prewarmTabs() {
-        let pending = tabIds.filter { !builtTabs.contains($0) }
+        let pending = allTabIds.filter { !builtTabs.contains($0) }
         guard !pending.isEmpty else { return }
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(800))
@@ -363,6 +424,59 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
     func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
         applySelectionIndicator()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.applySelectionIndicator() }
+    }
+
+    // MARK: - Tab transition (tab-bar-screen.md, Tab transition)
+
+    /// Snapshots of tabs fading out over the selected one, oldest on top.
+    private(set) var tabFadeViews: [UIView] = []
+    /// A route changes tabs at once.
+    private var tabChangeIsInstant = false
+
+    /// The tab whose fade began in this turn of the run loop: UIKit may set
+    /// the selection through more than one of the paths below for one change.
+    private weak var fadingFrom: UIViewController?
+
+    /// Asked on a tap on the system bar; a selection in code comes through
+    /// `selectedIndex` / `selectedViewController`. With `tabTransition: fade`
+    /// the old tab's content, as it is on screen, is laid over the new one
+    /// and fades out; the new tab is there from the first frame. UIKit then
+    /// switches at once (nil: no animator).
+    func tabBarController(_ tabBarController: UITabBarController, animationControllerForTransitionFrom fromVC: UIViewController,
+                          to toVC: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+        fadeOutTab(fromVC)
+        return nil
+    }
+
+    /// Why the last tab change did not fade (tests).
+    private(set) var tabFadeSkipped = ""
+
+    private func fadeOutTab(_ outgoing: UIViewController) {
+        guard let transition = tabBarContent.tabTransition, transition.type == .fade else { tabFadeSkipped = "no fade"; return }
+        guard !tabChangeIsInstant, !UIAccessibility.isReduceMotionEnabled else { tabFadeSkipped = "instant"; return }
+        guard outgoing.isViewLoaded, let source = outgoing.view, source.window != nil else { tabFadeSkipped = "not on screen"; return }
+        guard fadingFrom !== outgoing else { tabFadeSkipped = "fading"; return }
+        guard let snapshot = source.snapshotView(afterScreenUpdates: false) else { tabFadeSkipped = "no snapshot"; return }
+        fadingFrom = outgoing
+        DispatchQueue.main.async { [weak self] in self?.fadingFrom = nil }
+        // The direct subview of this controller's view that holds the tabs' content.
+        var holder: UIView = source
+        while let parent = holder.superview, parent !== view { holder = parent }
+        guard holder.superview === view else { tabFadeSkipped = "not in the tab view"; return }
+        snapshot.frame = source.convert(source.bounds, to: view)
+        snapshot.isUserInteractionEnabled = false
+        // Under earlier fades: what is on screen stays as it is, then everything fades.
+        view.insertSubview(snapshot, aboveSubview: holder)
+        tabFadeViews.append(snapshot)
+        let animation = transition.animation?.inline(resolveBy: context.animationResolver ?? { _ in nil })
+            ?? DSL.Model.TabBarContent.TabTransition.defaultAnimation
+        let animator = UIViewPropertyAnimator(duration: animation.duration, timingParameters: animation.timingParameters())
+        animator.addAnimations { snapshot.alpha = 0 }
+        animator.addCompletion { [weak self, weak snapshot] _ in
+            snapshot?.removeFromSuperview()
+            self?.tabFadeViews.removeAll { $0 === snapshot || $0.superview == nil }
+        }
+        animator.startAnimation(afterDelay: animation.delay)
     }
 
     // MARK: - Reselect
@@ -483,7 +597,7 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
             }
             if nav.tabBarItem.badgeValue != badge { nav.tabBarItem.badgeValue = badge }
         }
-        styledBar?.setItems(badges: tabBarContent.tabs.map { styledBadges[$0.id] })
+        styledBar?.setItems(badges: tabIds.map { styledBadges[$0] })
     }
 
     // MARK: - Styled bar (barStyle)
@@ -496,13 +610,7 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
             installEdgeStripe(style: style, selectedIndex: selectedIndex)
             return
         }
-        for item in tabBar.items ?? [] {
-            item.title = nil
-            item.image = UIImage()
-            item.selectedImage = UIImage()
-            item.isEnabled = false
-            item.accessibilityElementsHidden = true
-        }
+        blankSystemItems()
         if style.background != "glass" {
             let appearance = UITabBarAppearance()
             appearance.configureWithTransparentBackground()
@@ -524,8 +632,19 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
         styledBar = bar
     }
 
+    /// The system items under a styled bar: no title, image or touch.
+    private func blankSystemItems() {
+        for item in tabBar.items ?? [] {
+            item.title = nil
+            item.image = UIImage()
+            item.selectedImage = UIImage()
+            item.isEnabled = false
+            item.accessibilityElementsHidden = true
+        }
+    }
+
     private func makeStyledBar(style: DSL.Model.TabBarContent.BarStyle, selectedIndex: Int) -> StyledTabBarView {
-        let items = tabBarContent.tabs.map { StyledTabBarView.Item(id: $0.id, label: $0.label, icon: $0.icon, badge: nil) }
+        let items = styledItems()
         let background: UIColor? = style.background == "solid" ? .systemBackground : style.background.hasPrefix("#") ? UIColor(withHexString: style.background) : nil
         let bar = StyledTabBarView(
             style: style, items: items, selectedIndex: selectedIndex, service: appService,
@@ -587,12 +706,12 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
         for nav in tabNavigationControllers.values {
             if let nav = nav as? App8NavigationController {
                 nav.willAddViewController = { vc in
-                    guard vc.hidesBottomBarWhenPushed else { return }
+                    guard vc.app8OwnHidesBottomBar else { return }
                     vc.app8HidesTabBar = true
                     vc.hidesBottomBarWhenPushed = false
                 }
             }
-            for vc in nav.viewControllers where vc.hidesBottomBarWhenPushed {
+            for vc in nav.viewControllers where vc.app8OwnHidesBottomBar {
                 vc.app8HidesTabBar = true
                 vc.hidesBottomBarWhenPushed = false
             }
@@ -911,6 +1030,93 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
         return 0
     }
 
+    // MARK: - Routes (routes.md)
+
+    /// True when the tab bar has a tab with `id`.
+    func hasTab(_ id: String) -> Bool { tabIds.contains(id) }
+
+    // MARK: - Anchored popup on a tab (transitions.md, Anchored popup)
+
+    /// The frame of tab `id`'s item in window coordinates, or nil when the
+    /// tab is hidden or the bar is not on screen. A styled bar's item is its
+    /// equal share of the bar (a bar drawn by a component too); the system
+    /// bar's is its button when the buttons can be told apart.
+    func anchorFrame(ofTab id: String) -> CGRect? {
+        guard let index = tabIds.firstIndex(of: id), view.window != nil else { return nil }
+        let count = CGFloat(max(tabIds.count, 1))
+        if let bar = styledBar {
+            guard bar.window != nil, !bar.isHidden, bar.alpha > 0.01, bar.bounds.width > 0 else { return nil }
+            let slot = bar.bounds.width / count
+            return bar.convert(CGRect(x: slot * CGFloat(index), y: 0, width: slot, height: bar.bounds.height), to: nil)
+        }
+        guard !tabBar.isHidden, tabBar.alpha > 0.01, tabBar.window != nil, tabBar.bounds.width > 0 else { return nil }
+        var buttons: [UIView] = []
+        func collect(_ v: UIView) {
+            for sub in v.subviews where !sub.isHidden && sub.alpha > 0.01 {
+                if sub is UIControl, sub.bounds.width > 20 { buttons.append(sub) } else { collect(sub) }
+            }
+        }
+        collect(tabBar)
+        if buttons.count == tabIds.count {
+            let ordered = buttons.sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }
+            return ordered[index].convert(ordered[index].bounds, to: nil)
+        }
+        let slot = tabBar.bounds.width / count
+        return tabBar.convert(CGRect(x: slot * CGFloat(index), y: 0, width: slot, height: tabBar.bounds.height - tabBar.safeAreaInsets.bottom), to: nil)
+    }
+
+    /// Tab `id`'s item as drawn now, for a lifted anchor: the item's own icon
+    /// and label (and shape), without the bar's glass or selection behind it.
+    func liftSnapshot(ofTab id: String) -> (view: UIView, frame: CGRect)? {
+        guard let slot = anchorFrame(ofTab: id) else { return nil }
+        if let bar = styledBar {
+            return bar.liftSnapshot(slot: slot)
+        }
+        var buttons: [UIView] = []
+        func collect(_ v: UIView) {
+            for sub in v.subviews where !sub.isHidden && sub.alpha > 0.01 {
+                if sub is UIControl, sub.bounds.width > 20 { buttons.append(sub) } else { collect(sub) }
+            }
+        }
+        collect(tabBar)
+        if let button = buttons.first(where: { $0.convert($0.bounds, to: nil).contains(CGPoint(x: slot.midX, y: slot.midY)) }) {
+            return PopupAnchor.liftSnapshot(of: button)
+        }
+        return nil
+    }
+
+    /// A tap on a lifted tab anchor: the tab is selected as a tap on the bar selects it.
+    func tapTabFromAnchor(_ id: String) {
+        guard let index = tabIds.firstIndex(of: id), let controllers = viewControllers, controllers.indices.contains(index) else { return }
+        let target = controllers[index]
+        guard tabBarController(self, shouldSelect: target) else { return }
+        selectedIndex = index
+        tabBarController(self, didSelect: target)
+    }
+
+    /// The navigation stack of the selected tab.
+    var selectedNavigationController: UINavigationController? {
+        selectedIndex < tabIds.count ? tabNavigationControllers[tabIds[selectedIndex]] : nil
+    }
+
+    /// Selects the tab `id` (built first, without animation) and returns its stack.
+    func selectTabForRoute(_ id: String) async -> UINavigationController? {
+        guard let index = tabIds.firstIndex(of: id) else { return nil }
+        await ensureTabBuilt(id)
+        if selectedIndex != index {
+            tabChangeIsInstant = true
+            defer { tabChangeIsInstant = false }
+            selectedIndex = index
+            NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)
+        }
+        return tabNavigationControllers[id]
+    }
+
+    /// Registers a custom transition for a route's push on the tab's stack `nav`.
+    func registerRoutePush(_ transition: DSL.Model.ScreenTransition.Resolved?, for screen: UIViewController, on nav: UINavigationController) {
+        transitionCoordinator(for: nav).register(transition, for: screen)
+    }
+
     // MARK: - Navigation Handling
 
     private func subscribeToNavigationRequests() {
@@ -924,6 +1130,10 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
 
     @objc private func handleNavigationRequest(_ notification: Notification) {
         guard let request = notification.object as? NavigationRequest else { return }
+        // A push with `over: "tabs"`, and everything while such a screen covers
+        // this one, belongs to the flow's stack (FlowViewController).
+        if case .push = request.type, request.overTabs { return }
+        if let stack = navigationController, stack.topViewController !== self { return }
 
         // A screen built ahead (context menu preview tap): pushed now, in the
         // preview's commit, so the expansion dissolves straight into it.
@@ -1002,14 +1212,11 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
                 let screenComponent = try await screenLoader.loadScreen(id: screenId)
                 screenVC = await appService.renderScreen(screenComponent, screenId: screenId, params: params.isEmpty ? nil : params)
             }
-            if let transition = request.transition, transition.kind == .nativeZoom {
-                NativeZoomTransition.push(screenVC, on: currentNavController, transition: transition,
-                                          coordinator: transitionCoordinator(for: currentNavController), logger: context.logger)
-            } else if request.transition?.kind == DSL.Model.ScreenTransition.Resolved.Kind.none {
-                currentNavController.pushViewController(screenVC, animated: false)
-            } else {
-                currentNavController.pushViewController(screenVC, animated: true)
-            }
+            // As a flow's push (ScreenPush): up to 0.7.26 a tab ran only the zoom and
+            // `none`, every other transition fell back to UIKit's push.
+            let transition = ScreenPush.transition(action: request.transition, screen: screenVC, context: context)
+            ScreenPush.push(screenVC, on: currentNavController, transition: transition,
+                            coordinator: transitionCoordinator(for: currentNavController), animated: true, logger: context.logger)
 
         case .pop:
             currentNavController.popViewController(animated: true)
@@ -1025,8 +1232,13 @@ final class TabBarScreenViewController: UITabBarController, UIGestureRecognizerD
                 target = index
             }
             if let target {
-                await ensureTabBuilt(tabIds[target])
-                selectedIndex = target
+                if target == selectedIndex, request.reselect, let vc = selectedViewController {
+                    // `reselect: true`: what a second tap on the platform bar does.
+                    Self.handleReselect(of: vc)
+                } else {
+                    await ensureTabBuilt(tabIds[target])
+                    selectedIndex = target
+                }
             }
             // Tab switch doesn't trigger didShow, so notify explicitly.
             NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)

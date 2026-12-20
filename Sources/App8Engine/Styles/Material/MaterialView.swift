@@ -26,9 +26,39 @@ final class MaterialView: UIView {
         var isContainerGlass: Bool = false
         /// `glass: normal` on any iOS: adapts to its backdrop (clear glass does not).
         var isRegularGlass: Bool = false
+        /// The glass `tint` (styles.md, Glass tint).
+        var tint: UIColor? = nil
     }
 
     private var trackedLayers: [TrackedLayer] = []
+
+    /// Shapes cut out of the owner (styles.md, Cutouts), in this view's
+    /// coordinates: the shadows are cast by the shape without them.
+    var cutoutPath: CGPath? {
+        didSet {
+            for tracked in trackedLayers {
+                (tracked.layer as? DSL.Model.Style.Shadow.MaterialLayer)?.cutoutPath = cutoutPath
+            }
+        }
+    }
+
+    /// Loads image fills (styles.md, Image Fill). Owners that know their
+    /// engine set it; others use the engine that started last.
+    weak var imageFillLoader: ImageFillLoading? {
+        didSet { reloadImageFills() }
+    }
+    /// The loader of the engine that started last, for materials whose owner
+    /// has no engine at hand (section cards, tab bars).
+    static weak var defaultImageFillLoader: ImageFillLoading?
+
+    private var effectiveImageFillLoader: ImageFillLoading? { imageFillLoader ?? Self.defaultImageFillLoader }
+
+    /// The image fill layers, bottom to top (tests).
+    var imageFillLayers: [ImageFillLayer] { trackedLayers.compactMap { $0.layer as? ImageFillLayer } }
+
+    private func reloadImageFills() {
+        for layer in imageFillLayers { layer.update(fill: layer.fill, loader: effectiveImageFillLoader) }
+    }
     private var trackedViews: [TrackedView] = []
 
     // MARK: - Adaptive glass (styles.md, glassAppearance)
@@ -60,7 +90,9 @@ final class MaterialView: UIView {
                     case .light: glass.tintColor = UIColor(white: 1, alpha: 0.7)
                     case .auto: break
                     }
-                    v.effect = glass
+                    // The author's tint wins over the pin's.
+                    if let tint = tracked.tint { glass.tintColor = tint }
+                    GlassGroupView.setEffect(glass, on: v)
                 }
             } else {
                 guard tracked.isRegularGlass else { continue }
@@ -112,6 +144,7 @@ final class MaterialView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         updateBackdropSampling()
+        if trackedViews.contains(where: { $0.isGlass && !$0.isContainerGlass }) { setNeedsLayout() }
     }
 
     /// The container glass effect view, if the current material declares one.
@@ -162,6 +195,20 @@ final class MaterialView: UIView {
             setGeometry(of: tracked.layer, mirroring: hostResize)
         }
         for tracked in trackedViews {
+            // Glass drawn by a group (styles.md, Glass that merges) is placed by it.
+            if tracked.isGlass, !tracked.isContainerGlass, let glass = tracked.view as? UIVisualEffectView,
+               let group = GlassGroupView.group(for: self) {
+                group.adopt(glass, owner: self)
+                continue
+            }
+            if let view = tracked.view, view.superview !== self, !(view is GlassGroupView) {
+                // Out of a group that is gone: back to its owner.
+                insertSubview(view, at: 0)
+                view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                view.isHidden = false
+                view.alpha = 1
+                if let glass = view as? UIVisualEffectView { GlassGroupView.restoreHeldEffect(of: glass) }
+            }
             setGeometry(of: tracked.view?.layer, mirroring: hostResize)
         }
         // Re-resolve a size-dependent (fraction) corner now that bounds are known.
@@ -337,6 +384,14 @@ final class MaterialView: UIView {
                    let nestedMaterial: Material.Entity = entry.style.asConcreteEntity() {
                     nestedMaterialView.update(material: nestedMaterial.content)
                 }
+                if entry.typeKey == .visualEffect, let effect: VisualEffect.Entity = entry.style.asConcreteEntity(),
+                   let view = trackedViews[index].view as? UIVisualEffectView {
+                    let tint = effect.content.tint?.ui
+                    if tint != trackedViews[index].tint {
+                        trackedViews[index].tint = tint
+                        Self.applyTint(tint, to: view)
+                    }
+                }
                 continue
             } else if index < trackedViews.count {
                 trackedViews[index].view?.removeFromSuperview()
@@ -345,7 +400,7 @@ final class MaterialView: UIView {
                     newView.frame = bounds
                     insertSubview(newView, at: index)
                     let g = entry.typeKey == .visualEffect ? Self.glassInfo(entry.style) : (isGlass: false, isContainer: false, isRegular: false)
-                    trackedViews[index] = TrackedView(view: newView, typeKey: entry.typeKey, isGlass: g.isGlass, isContainerGlass: g.isContainer, isRegularGlass: g.isRegular)
+                    trackedViews[index] = TrackedView(view: newView, typeKey: entry.typeKey, isGlass: g.isGlass, isContainerGlass: g.isContainer, isRegularGlass: g.isRegular, tint: Self.tint(of: entry))
                 }
             } else {
                 let newView = createUIView(typeKey: entry.typeKey, style: entry.style, cornerStyle: cornerStyle)
@@ -353,7 +408,7 @@ final class MaterialView: UIView {
                     newView.frame = bounds
                     addSubview(newView)
                     let g = entry.typeKey == .visualEffect ? Self.glassInfo(entry.style) : (isGlass: false, isContainer: false, isRegular: false)
-                    trackedViews.append(TrackedView(view: newView, typeKey: entry.typeKey, isGlass: g.isGlass, isContainerGlass: g.isContainer, isRegularGlass: g.isRegular))
+                    trackedViews.append(TrackedView(view: newView, typeKey: entry.typeKey, isGlass: g.isGlass, isContainerGlass: g.isContainer, isRegularGlass: g.isRegular, tint: Self.tint(of: entry)))
                 }
             }
         }
@@ -446,6 +501,13 @@ final class MaterialView: UIView {
     /// `nil` animation, the surrounding transaction has actions disabled, so
     /// changes still apply instantaneously.
     private func updateFillLayerInPlace(_ layer: CALayer, fill: Fill, cornerStyle: DSL.Model.Style.Corner?) -> Bool {
+        if fill.solid == nil, fill.gradient == nil, let image = fill.image {
+            guard let imageLayer = layer as? ImageFillLayer else { return false }
+            imageLayer.update(fill: image, loader: effectiveImageFillLoader)
+            imageLayer.apply(cornerStyle: cornerStyle ?? .none)
+            return true
+        }
+        if layer is ImageFillLayer { return false }
         if let solid = fill.solid?.ui {
             let resolvedColor = solid.resolvedColor(with: traitCollection)
             layer.backgroundColor = resolvedColor.cgColor
@@ -473,11 +535,15 @@ final class MaterialView: UIView {
         switch typeKey {
         case .fill:
             if let fillStyle: Fill.Entity = style.asConcreteEntity() {
-                return Fill.LayerFactory.makeLayer(
+                let made = Fill.LayerFactory.makeLayer(
                     style: fillStyle.content,
                     cornerStyle: cornerStyle?.content,
                     in: self
                 )
+                if let imageLayer = made as? ImageFillLayer {
+                    imageLayer.update(fill: imageLayer.fill, loader: effectiveImageFillLoader)
+                }
+                return made
             }
         case .outline:
             if let outlineStyle: Outline.Entity = style.asConcreteEntity() {
@@ -523,6 +589,7 @@ final class MaterialView: UIView {
         case .material:
             if let nestedMaterial: Material.Entity = style.asConcreteEntity() {
                 let nestedView = MaterialView()
+                nestedView.imageFillLoader = imageFillLoader
                 nestedView.update(material: nestedMaterial.content)
                 return nestedView
             }
@@ -551,6 +618,9 @@ final class MaterialView: UIView {
         style: DSL.Model.Style.VisualEffect,
         cornerStyle: DSL.Model.Style.Corner?
     ) -> UIVisualEffectView {
+        if style.glassGroup == true {
+            return GlassGroupView(spacing: style.spacing ?? 0)
+        }
         let effect: UIVisualEffect
         var isGlass26 = false
         if let blur = style.blur {
@@ -571,6 +641,7 @@ final class MaterialView: UIView {
         }
 
         let view = UIVisualEffectView(effect: effect)
+        if style.glass != nil, style.blur == nil, let tint = style.tint?.ui { Self.applyTint(tint, to: view) }
         // UIVisualEffectView self-manages its layout and ignores the manual
         // `layer.frame` poke MaterialView applies to other tracked views, so it
         // would otherwise stay 0×0 and collapse any hosted content. Track the
@@ -589,6 +660,40 @@ final class MaterialView: UIView {
             }
         }
         return view
+    }
+
+    /// A glass layer's tint (nil for blurs and untinted glass).
+    private static func tint(of entry: (typeKey: DSL.Model.Style.SType.Key, style: DSL.Model.Style.`Any`)) -> UIColor? {
+        guard entry.typeKey == .visualEffect, let effect: VisualEffect.Entity = entry.style.asConcreteEntity(),
+              effect.content.glass != nil, effect.content.blur == nil, effect.content.blurRadius == nil else { return nil }
+        return effect.content.tint?.ui
+    }
+
+    /// The colour over the glass (styles.md, Glass tint). iOS 26: the glass
+    /// effect's own `tintColor`, which the system blends into the glass the way
+    /// a tinted system control is. Earlier iOS: a view of that colour at the
+    /// bottom of the fallback blur's content, under any content hosted inside.
+    static let tintViewTag = 0x7417
+
+    static func applyTint(_ tint: UIColor?, to view: UIVisualEffectView) {
+        // Glass a group holds back (styles.md, Glass that merges) has its effect there.
+        if #available(iOS 26.0, *), let glass = (view.effect ?? GlassGroupView.heldEffect(of: view)) as? UIGlassEffect {
+            guard glass.tintColor != tint else { return }
+            let tinted = UIGlassEffect(style: .regular)
+            tinted.isInteractive = glass.isInteractive
+            tinted.tintColor = tint
+            GlassGroupView.setEffect(tinted, on: view)
+            return
+        }
+        let existing = view.contentView.viewWithTag(tintViewTag)
+        guard let tint else { existing?.removeFromSuperview(); return }
+        let overlay = existing ?? UIView()
+        overlay.tag = tintViewTag
+        overlay.isUserInteractionEnabled = false
+        overlay.backgroundColor = tint
+        overlay.frame = view.contentView.bounds
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        if existing == nil { view.contentView.insertSubview(overlay, at: 0) }
     }
 
     static func cornerStyle(inMaterial material: DSL.Model.Style.Material) -> DSL.Model.Style.Corner.Entity? {

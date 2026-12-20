@@ -335,9 +335,12 @@ extension DSL.Model {
         }
 
         /// Modal-only backdrop dimming.
-        struct Dimming: Decodable, Sendable {
+        struct Dimming: Decodable, @unchecked Sendable {
             /// Hex colour for the dimming view. Defaults to black.
             var color: DSL.Model.Style.Color.Hex?
+            /// A material drawn instead of `color` (fills, gradients, blur;
+            /// transitions.md, "Dimming as a material"). Since 0.7.27.
+            var material: DSL.Model.Style.Material?
             /// Peak opacity `0…1`.
             var opacity: Double
             /// Whether tapping the dimmed backdrop dismisses the modal. Default `true`.
@@ -349,11 +352,14 @@ extension DSL.Model {
                 self.dismissOnTap = dismissOnTap
             }
 
-            private enum CodingKeys: String, CodingKey { case color, opacity, dismissOnTap }
+            private enum CodingKeys: String, CodingKey { case color, opacity, dismissOnTap, material }
 
             init(from decoder: any Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 self.color = try c.decodeIfPresent(DSL.Model.Style.Color.Hex.self, forKey: .color)
+                // Lenient: a material that does not decode is left out (the colour draws).
+                self.material = (try? c.decodeIfPresent(DSL.Model.Style.Material.self, forKey: .material)) ?? nil
+                if self.material?.layers.isEmpty == true { self.material = nil }
                 self.opacity = (try c.decodeIfPresent(Double.self, forKey: .opacity)) ?? 0.4
                 self.dismissOnTap = (try c.decodeIfPresent(Bool.self, forKey: .dismissOnTap)) ?? true
             }
@@ -369,22 +375,112 @@ extension DSL.Model {
             var threshold: Double
             /// Gesture velocity (points/sec) that completes regardless of progress.
             var velocity: Double
+            /// How a finger-driven pop or dismiss settles after release (and
+            /// how a cancelled one returns). Nil: ease-in-out over the rest of
+            /// the animation (transitions.md, Settle). Since 0.7.27.
+            var settle: Settle?
+            /// `edge` (default): the screen slides along the dismissal edge.
+            /// `free`: it follows the finger on both axes and shrinks into a
+            /// card down to `scale` (transitions.md, Free drag). Since 0.7.27.
+            var follow: Follow = .edge
+            /// The smallest card a `free` drag shrinks the screen to.
+            var scale: Double = 0.6
 
-            init(enabled: Bool, edge: Edge?, threshold: Double, velocity: Double) {
+            enum Follow: String, SafeEnumCodable, Sendable {
+                case edge, free
+                static var unknownCase: Self { .edge }
+            }
+
+            init(enabled: Bool, edge: Edge?, threshold: Double, velocity: Double, settle: Settle? = nil,
+                 follow: Follow = .edge, scale: Double = 0.6) {
                 self.enabled = enabled
                 self.edge = edge
                 self.threshold = threshold
                 self.velocity = velocity
+                self.settle = settle
+                self.follow = follow
+                self.scale = scale
             }
 
-            private enum CodingKeys: String, CodingKey { case enabled, edge, threshold, velocity }
+            private enum CodingKeys: String, CodingKey { case enabled, edge, threshold, velocity, settle, follow, scale }
+
+            init(from decoder: any Decoder) throws {
+                // `interactive: true` is the same as `{ "enabled": true }`.
+                if let flag = try? decoder.singleValueContainer().decode(Bool.self) {
+                    self.init(enabled: flag, edge: nil, threshold: 0.3, velocity: 800)
+                    return
+                }
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                self.init(
+                    enabled: (try c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true,
+                    edge: try c.decodeIfPresent(Edge.self, forKey: .edge),
+                    threshold: (try c.decodeIfPresent(Double.self, forKey: .threshold)) ?? 0.3,
+                    velocity: (try c.decodeIfPresent(Double.self, forKey: .velocity)) ?? 800,
+                    settle: (try? c.decodeIfPresent(Settle.self, forKey: .settle)) ?? nil,
+                    follow: (try? c.decodeIfPresent(Follow.self, forKey: .follow)) ?? .edge,
+                    scale: ((try? c.decodeIfPresent(Double.self, forKey: .scale)) ?? nil).map { $0.isFinite ? min(max($0, 0.2), 1) : 0.6 } ?? 0.6
+                )
+            }
+        }
+
+        /// `interactive.settle`: a fixed time for the rest of the way and a curve.
+        struct Settle: Decodable, Sendable, Equatable {
+            /// Seconds for whatever is left; nil keeps the rest of the animation's duration.
+            var duration: Double?
+            /// Named curve or cubic bézier; never a spring (a settle has a fixed time).
+            var curve: DSL.Model.Animation.NamedCurve
+            var cubicBezier: [Double]?
+            /// The spring a `free` drag returns (and flies home) with:
+            /// `damping` 0…1, the duration from `duration` (0.5 s without one).
+            var spring: SettleSpring?
+
+            struct SettleSpring: Decodable, Sendable, Equatable {
+                var damping: Double
+                init(damping: Double) { self.damping = damping }
+                private enum CodingKeys: String, CodingKey { case damping }
+                init(from decoder: any Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    let d = (try? c.decodeIfPresent(Double.self, forKey: .damping)) ?? nil
+                    damping = d.map { $0.isFinite ? min(max($0, 0.05), 1) : 0.86 } ?? 0.86
+                }
+            }
+
+            init(duration: Double?, curve: DSL.Model.Animation.NamedCurve = .easeInOut, cubicBezier: [Double]? = nil, spring: SettleSpring? = nil) {
+                self.duration = duration
+                self.curve = curve
+                self.cubicBezier = cubicBezier
+                self.spring = spring
+            }
+
+            private enum CodingKeys: String, CodingKey { case duration, curve, cubicBezier, spring }
 
             init(from decoder: any Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
-                self.enabled = (try c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
-                self.edge = try c.decodeIfPresent(Edge.self, forKey: .edge)
-                self.threshold = (try c.decodeIfPresent(Double.self, forKey: .threshold)) ?? 0.3
-                self.velocity = (try c.decodeIfPresent(Double.self, forKey: .velocity)) ?? 800
+                let raw = try? c.decodeIfPresent(Double.self, forKey: .duration)
+                self.duration = raw.flatMap { $0.isFinite && $0 > 0 ? min($0, 10) : nil }
+                self.curve = (try? c.decodeIfPresent(DSL.Model.Animation.NamedCurve.self, forKey: .curve)) ?? .easeInOut
+                let bezier = try? c.decodeIfPresent([Double].self, forKey: .cubicBezier)
+                self.cubicBezier = (bezier?.count == 4 && bezier!.allSatisfy(\.isFinite)) ? bezier : nil
+                self.spring = (try? c.decodeIfPresent(SettleSpring.self, forKey: .spring)) ?? nil
+            }
+
+            /// The UIKit timing curve of the settle.
+            var timingParameters: UICubicTimingParameters {
+                if let b = cubicBezier {
+                    return UICubicTimingParameters(controlPoint1: CGPoint(x: b[0], y: b[1]), controlPoint2: CGPoint(x: b[2], y: b[3]))
+                }
+                return UICubicTimingParameters(animationCurve: curve.uiAnimationCurve)
+            }
+
+            /// `completionSpeed` that makes the rest of a percent-driven
+            /// transition of `duration` seconds take the settle's time, from
+            /// `progress` toward the end (`finishing`) or back to the start.
+            /// 1 (the rest of the animation's own time) without a duration.
+            static func completionSpeed(settle: Settle?, progress: Double, finishing: Bool, animationDuration: Double) -> Double {
+                guard let target = settle?.duration, animationDuration > 0 else { return 1 }
+                let p = min(max(progress, 0), 1)
+                let left = (finishing ? 1 - p : p) * animationDuration
+                return max(left / target, 0.001)
             }
         }
 

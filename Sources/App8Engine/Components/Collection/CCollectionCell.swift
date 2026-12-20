@@ -16,6 +16,11 @@ final class CCollectionCell: UICollectionViewCell {
 
     /// Whether this cell should self-size its width (horizontal collections with estimatedItemWidth)
     var selfSizesWidth = false
+    /// The cell's height comes from its content (a vertical, grid, flow or
+    /// masonry collection without a fixed item height): a collection inside
+    /// with no height of its own sizes to its content, as in a vertical scroll
+    /// view (collections.md, "Nested Collections"). Set before `configure`.
+    var heightFollowsContent = false
 
     /// `flow` collections: the cell hugs its content's width and height,
     /// its width capped at the line width (collections.md, "Flow").
@@ -36,6 +41,43 @@ final class CCollectionCell: UICollectionViewCell {
     /// leaves the shorter items at their own height; this stretches them.
     /// Arguments: index path, natural height, width.
     var gridRowHeight: ((IndexPath, CGFloat, CGFloat) -> CGFloat)?
+    /// A section as tall as its tallest item (`itemHeight: "tallest"`, 0.7.27):
+    /// where the item sits in the taller cell; nil: it fills the cell.
+    var rowAlignment: DSL.Model.Component.Collection.Layout.ItemAlignment? {
+        didSet {
+            // Rendered into the other host: render again on the next configure.
+            guard oldValue != rowAlignment, let view = renderedView, view.superview !== renderHost else { return }
+            view.removeFromSuperview()
+            renderedView = nil
+            rootViewVariableStore = nil
+        }
+    }
+    /// The item's natural height in such a section (measured by the collection).
+    var rowItemHeight: CGFloat? {
+        didSet {
+            guard oldValue != rowItemHeight else { return }
+            if let rowItemHeight, let rowHeightConstraint {
+                rowHeightConstraint.constant = rowItemHeight
+                rowHeightConstraint.priority = .init(999)
+            }
+        }
+    }
+    private var rowHeightConstraint: NSLayoutConstraint?
+    /// The box a top, centre or bottom aligned item is rendered into (in the content view).
+    private lazy var alignedHost: UIView = {
+        let box = UIView()
+        box.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(box)
+        return box
+    }()
+    /// Where the template is rendered.
+    private var renderHost: UIView {
+        switch rowAlignment {
+        case .top?, .center?, .bottom?: return alignedHost
+        default: return contentView
+        }
+    }
+    private var pinConstraints: [NSLayoutConstraint] = []
 
     /// Identity of the outer item this cell was last configured for, used to save
     /// nested scroll offsets under the right key when the cell ends display.
@@ -81,7 +123,11 @@ final class CCollectionCell: UICollectionViewCell {
 
         var frame = layoutAttributes.frame
         if selfSizesWidth { frame.size.width = pixelCeil(size.width) }
-        frame.size.height = ceil(size.height)
+        // Up to the device pixel, as widths: whole points made every
+        // self-sized row up to a point taller than its content.
+        // A row whose content has no height (a nested list emptied) is one
+        // device pixel: the layout drops a height of 0 and keeps its estimate.
+        frame.size.height = max(pixelCeil(size.height), 1 / max(traitCollection.displayScale, 1))
         // The natural size: `needsRemeasure` compares against it, not the row height.
         reportedSize = frame.size
         if let gridRowHeight {
@@ -159,7 +205,7 @@ final class CCollectionCell: UICollectionViewCell {
             size.width = line
         }
         if let fixed { size.height = fixed }
-        return CGSize(width: ceil(size.width), height: ceil(size.height))
+        return CGSize(width: ceil(size.width), height: pixelCeil(size.height))
     }
 
     /// Natural height at `width` of an off-screen (sizing) cell.
@@ -170,7 +216,7 @@ final class CCollectionCell: UICollectionViewCell {
         setNeedsLayout()
         layoutIfNeeded()
         contentView.settleWrappingLabels()
-        return ceil(fittingSize(width: width, height: bounds.height).height)
+        return pixelCeil(fittingSize(width: width, height: bounds.height).height)
     }
 
     /// Apply the current item's bound values (text, visibility, dimensions)
@@ -194,7 +240,7 @@ final class CCollectionCell: UICollectionViewCell {
         layoutIfNeeded()
         contentView.settleWrappingLabels()
         let size = fittingSize(width: reported.width, height: reported.height)
-        return abs(ceil(size.height) - reported.height) > 0.5 || (selfSizesWidth && abs(pixelCeil(size.width) - reported.width) > 0.5)
+        return abs(pixelCeil(size.height) - reported.height) > 0.25 || (selfSizesWidth && abs(pixelCeil(size.width) - reported.width) > 0.5)
     }
 
     // MARK: - Configure (reuse path — cached VM exists)
@@ -238,7 +284,7 @@ final class CCollectionCell: UICollectionViewCell {
 
         let result = service.renderComponent(
             template,
-            superview: contentView,
+            superview: renderHost,
             parentPath: parentPath,
             parentVariableStore: viewModel.variableStore
         )
@@ -294,7 +340,7 @@ final class CCollectionCell: UICollectionViewCell {
 
         let result = service.renderComponent(
             template,
-            superview: contentView,
+            superview: renderHost,
             parentPath: parentPath,
             parentVariableStore: variableStore
         )
@@ -350,12 +396,31 @@ final class CCollectionCell: UICollectionViewCell {
             propagateContentHugging(in: view)
         }
 
-        NSLayoutConstraint.activate([
-            view.topAnchor.constraint(equalTo: contentView.topAnchor),
-            view.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            trailingConstraint,
-            bottomConstraint
-        ])
+        NSLayoutConstraint.deactivate(pinConstraints)
+        // The rendered view fills its host: the content view, or the aligned
+        // box of a section as tall as its tallest item.
+        let host = view.superview ?? contentView
+        pinConstraints = [view.topAnchor.constraint(equalTo: host.topAnchor),
+                          view.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                          host === contentView ? trailingConstraint : view.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+                          host === contentView ? bottomConstraint : view.bottomAnchor.constraint(equalTo: host.bottomAnchor)]
+        rowHeightConstraint = nil
+        if host === alignedHost {
+            // The item keeps its natural height inside the taller cell.
+            let height = host.heightAnchor.constraint(equalToConstant: rowItemHeight ?? 0)
+            height.priority = rowItemHeight == nil ? .fittingSizeLevel : .init(999)
+            rowHeightConstraint = height
+            pinConstraints += [host.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+                               host.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+                               host.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor),
+                               host.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor), height]
+            switch rowAlignment {
+            case .center?: pinConstraints.append(host.centerYAnchor.constraint(equalTo: contentView.centerYAnchor))
+            case .bottom?: pinConstraints.append(host.bottomAnchor.constraint(equalTo: contentView.bottomAnchor))
+            default: pinConstraints.append(host.topAnchor.constraint(equalTo: contentView.topAnchor))
+            }
+        }
+        NSLayoutConstraint.activate(pinConstraints)
         setNeedsLayout()
         layoutIfNeeded()
     }

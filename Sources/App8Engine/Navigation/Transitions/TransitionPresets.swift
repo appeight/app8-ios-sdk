@@ -65,6 +65,8 @@ extension DSL.Model.ScreenTransition {
 
     struct ResolvedDimming {
         var color: UIColor
+        /// Drawn instead of `color` when present (0.7.27).
+        var material: DSL.Model.Style.Material? = nil
         var opacity: Double
         /// Whether a backdrop tap dismisses the modal.
         var dismissOnTap: Bool
@@ -76,12 +78,28 @@ extension DSL.Model.ScreenTransition {
     struct ResolvedModalPresentation {
         var width: ModalDimension
         var height: ModalDimension
+        /// `height: "content"`: the most the card grows to. Nil: the available height.
+        var maxHeight: ModalDimension? = nil
+        /// `height: "content"`: the content's measured height (nil until measured).
+        var contentHeight: CGFloat? = nil
         var align: ModalAlign
         var margin: ModalInsets
         var corner: DSL.Model.Style.Corner?
         var shadow: DSL.Model.Style.Shadow?
         var ignoresSafeArea: Bool
         var avoidsKeyboard: Bool
+        /// Anchored popup (AnchoredPopup.swift): nil without an anchor.
+        var anchor: ModalAnchor? = nil
+        var edge: AnchorEdge = .top
+        var spacing: CGFloat = 8
+        var pointer: ModalPointer? = nil
+        var lift = false
+        /// `keyboardAlignment: "safeArea"` (transitions.md).
+        var keyboardSafeArea = false
+        /// The anchor's frame in window coordinates, measured when the popup opens.
+        var anchorFrame: CGRect? = nil
+        /// The lifted anchor's snapshot frame in window coordinates (`lift`).
+        var liftSnapshotFrame: CGRect? = nil
 
         /// The presented container frame within `bounds`, honoring the safe area
         /// (unless ignored), margins, alignment, and an optional keyboard inset
@@ -94,10 +112,17 @@ extension DSL.Model.ScreenTransition {
             if keyboardHeight > 0 {
                 let overlap = max(0, available.maxY - (bounds.maxY - keyboardHeight))
                 available.size.height = max(0, available.height - overlap)
+                // keyboardAlignment "safeArea": the room between the top safe
+                // area and the keyboard, whatever the margins and ignoresSafeArea.
+                if keyboardSafeArea, align == .center || align == .leading || align == .trailing {
+                    let top = bounds.minY + safeArea.top
+                    available.origin.y = top
+                    available.size.height = max(0, bounds.maxY - keyboardHeight - top)
+                }
             }
 
             let w = min(resolve(width, available: available.width, cross: nil), available.width)
-            let h = min(resolve(height, available: available.height, cross: w), available.height)
+            let h = min(resolve(height, available: available.height, cross: w), cap(available.height))
             let size = CGSize(width: max(0, w), height: max(0, h))
 
             let x: CGFloat
@@ -115,12 +140,28 @@ extension DSL.Model.ScreenTransition {
             return CGRect(x: x, y: y, width: size.width, height: size.height)
         }
 
+        /// The card's size in the available area (the safe area less `margin`).
+        func size(in bounds: CGRect, safeArea: UIEdgeInsets) -> CGSize {
+            var available = ignoresSafeArea ? bounds : bounds.inset(by: safeArea)
+            available = available.inset(by: UIEdgeInsets(top: margin.top, left: margin.leading, bottom: margin.bottom, right: margin.trailing))
+            let w = min(resolve(width, available: available.width, cross: nil), available.width)
+            let h = min(resolve(height, available: available.height, cross: w), cap(available.height))
+            return CGSize(width: max(0, w), height: max(0, h))
+        }
+
+        /// The available height, or less with `maxHeight` (a card sized by its content).
+        private func cap(_ available: CGFloat) -> CGFloat {
+            guard height == .content, let maxHeight else { return available }
+            return min(available, max(0, resolve(maxHeight, available: available, cross: nil)))
+        }
+
         private func resolve(_ dimension: ModalDimension, available: CGFloat, cross: CGFloat?) -> CGFloat {
             switch dimension {
             case .points(let p):   return CGFloat(p)
             case .fraction(let f): return CGFloat(f) * available
             case .fill:            return available
             case .ratio(let r):    return (cross ?? available) * CGFloat(r)
+            case .content:         return cross == nil ? available : (contentHeight ?? available)   // height only
             }
         }
     }
@@ -208,6 +249,7 @@ extension DSL.Model.ScreenTransition {
         let dimming = dimmingSource.map {
             ResolvedDimming(
                 color: ($0.color ?? .init("#000000")).ui,
+                material: $0.material,
                 opacity: $0.opacity,
                 dismissOnTap: $0.dismissOnTap
             )
@@ -245,12 +287,20 @@ extension DSL.Model.ScreenTransition {
         ResolvedModalPresentation(
             width: m.width ?? .fraction(0.86),
             height: m.height ?? .ratio(0.62),
+            maxHeight: m.maxHeight,
             align: m.align ?? .center,
-            margin: m.margin ?? .zero,
+            // An anchored popup keeps 16 from the screen edges unless told otherwise.
+            margin: m.margin ?? (m.anchor != nil ? ModalInsets(top: 16, bottom: 16, leading: 16, trailing: 16) : .zero),
             corner: m.corner,
             shadow: m.shadow,
             ignoresSafeArea: m.ignoresSafeArea ?? false,
-            avoidsKeyboard: m.avoidsKeyboard ?? true
+            avoidsKeyboard: m.avoidsKeyboard ?? true,
+            anchor: m.anchor,
+            edge: m.edge ?? .top,
+            spacing: CGFloat(m.spacing ?? 8),
+            pointer: m.pointer,
+            lift: m.lift ?? false,
+            keyboardSafeArea: m.keyboardAlignmentSafeArea
         )
     }
 
@@ -261,7 +311,7 @@ extension DSL.Model.ScreenTransition {
         switch preset {
         case .popup:
             return ModalPresentation(
-                width: .fraction(0.86), height: .ratio(0.62), align: .center, margin: .zero,
+                width: .fraction(0.86), height: .ratio(0.62), align: .center, margin: nil,
                 corner: .init(radius: .fixed(28), curve: .continuous),
                 shadow: defaultModalShadow, ignoresSafeArea: false, avoidsKeyboard: true
             )

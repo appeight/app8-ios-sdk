@@ -19,6 +19,16 @@ protocol ContextMenuHost: UIView {
 }
 
 @MainActor
+/// The clear button that opens a `trigger: "tap"` menu; it stays the
+/// component's top view.
+final class MenuTapButton: UIButton {
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        superview?.bringSubviewToFront(self)
+    }
+}
+
+@MainActor
 final class ContextMenuBinder: NSObject, UIContextMenuInteractionDelegate {
 
     private static var key: UInt8 = 0
@@ -29,16 +39,39 @@ final class ContextMenuBinder: NSObject, UIContextMenuInteractionDelegate {
     /// Installs the interaction once per view. Later renders / streaming
     /// updates read the menu from the host's current view model.
     static func bind(view: UIView, viewModel: ComponentViewModelAbstract) {
-        guard let host = view as? ContextMenuHost, viewModel.contextMenuProps != nil else { return }
+        guard let host = view as? ContextMenuHost, let props = viewModel.contextMenuProps else { return }
         if objc_getAssociatedObject(view, &key) is ContextMenuBinder { return }
         let binder = ContextMenuBinder()
         binder.host = host
+        if props.opensOnTap {
+            // `trigger: "tap"`: the system's button menu (UIButton
+            // showsMenuAsPrimaryAction), over the whole component; the items
+            // are built when it opens.
+            let button = MenuTapButton(type: .custom)
+            button.frame = view.bounds
+            button.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            button.showsMenuAsPrimaryAction = true
+            button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak binder] completion in
+                MainActor.assumeIsolated { completion(binder?.makeMenu(immediate: true)?.children ?? []) }
+            }])
+            button.isAccessibilityElement = false
+            view.addSubview(button)
+            view.isUserInteractionEnabled = true
+            objc_setAssociatedObject(view, &key, binder, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            binder.updateAccessibilityActions()
+            return
+        }
         let interaction = UIContextMenuInteraction(delegate: binder)
         view.addInteraction(interaction)
         view.isUserInteractionEnabled = true
         binder.interaction = interaction
         objc_setAssociatedObject(view, &key, binder, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         binder.updateAccessibilityActions()
+    }
+
+    /// The binder installed on `view` (tests).
+    static func binder(of view: UIView) -> ContextMenuBinder? {
+        objc_getAssociatedObject(view, &key) as? ContextMenuBinder
     }
 
     private var viewModel: ComponentViewModelAbstract? { host?.contextMenuViewModel }
@@ -71,6 +104,8 @@ final class ContextMenuBinder: NSObject, UIContextMenuInteractionDelegate {
         } else {
             previewProvider = nil
         }
+        // The field that has the focus keeps it while the menu is up (MenuPresence).
+        menuToken = MenuPresence.opening()
         // An identifier, so UIKit asks for the item's highlight and dismissal
         // previews (`preview.cornerRadius`) through the per-item delegate calls.
         return UIContextMenuConfiguration(identifier: "app8.contextMenu" as NSString, previewProvider: previewProvider) { [weak self] _ in
@@ -97,7 +132,20 @@ final class ContextMenuBinder: NSObject, UIContextMenuInteractionDelegate {
     }
 
     private func targetedPreview() -> UITargetedPreview? {
-        guard let host, host.window != nil, let radius = menu?.preview?.cornerRadius else { return nil }
+        guard let host, host.window != nil else { return nil }
+        // preview without a component (0.7.27): the component on a platter
+        // `insets` larger, `corner` round, filled with the material's colour.
+        if let platter = menu?.platter {
+            let parameters = UIPreviewParameters()
+            let rect = host.bounds.insetBy(dx: -CGFloat(platter.insets), dy: -CGFloat(platter.insets))
+            parameters.visiblePath = Self.previewPath(in: rect, cornerRadius: CGFloat(platter.cornerRadius ?? 13))
+            if let raw = platter.color, let viewModel,
+               let color = UIColor(withHexString: viewModel.resolvePropertyToString(raw).trimmingCharacters(in: .whitespaces)) {
+                parameters.backgroundColor = color
+            }
+            return UITargetedPreview(view: host, parameters: parameters)
+        }
+        guard let radius = menu?.preview?.cornerRadius else { return nil }
         let parameters = UIPreviewParameters()
         parameters.visiblePath = Self.previewPath(in: host.bounds, cornerRadius: CGFloat(radius))
         return UITargetedPreview(view: host, parameters: parameters)
@@ -152,13 +200,27 @@ final class ContextMenuBinder: NSObject, UIContextMenuInteractionDelegate {
         }
     }
 
+    /// The open menu's MenuPresence token.
+    private var menuToken: Int?
+
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willDisplayMenuFor configuration: UIContextMenuConfiguration,
+        animator: UIContextMenuInteractionAnimating?
+    ) {
+        MenuPresence.shown(menuToken)
+    }
+
     func contextMenuInteraction(
         _ interaction: UIContextMenuInteraction,
         willEndFor configuration: UIContextMenuConfiguration,
         animator: UIContextMenuInteractionAnimating?
     ) {
         let context = viewModel?.componentService?.context
+        let token = menuToken
+        menuToken = nil
         let finish: () -> Void = { [weak self] in
+            MenuPresence.ended(token)
             guard let self else { return }
             // A prepared screen nobody pushed is dropped.
             self.prepareTask?.cancel()
@@ -220,10 +282,15 @@ final class ContextMenuBinder: NSObject, UIContextMenuInteractionDelegate {
     // MARK: - Menu
 
     /// Builds the menu from the items, evaluated now (menu open).
-    func makeMenu() -> UIMenu? {
+    /// `immediate`: a tap menu (no preview to shrink back): item actions run at once.
+    func makeMenu(immediate: Bool = false) -> UIMenu? {
         guard let viewModel, let menu, !menu.items.isEmpty else { return nil }
-        var children: [UIMenuElement] = []
+        // Dividers split the items into inline sections (UIMenu draws the
+        // line between them); empty sections drop out, so no line at an end
+        // or two in a row.
+        var sections: [[UIMenuElement]] = [[]]
         for item in menu.items {
+            if item.isDivider { sections.append([]); continue }
             if let hidden = item.hidden, viewModel.resolvePropertyToBool(hidden) == true { continue }
             let title = viewModel.resolvePropertyToString(item.title)
             let image = item.icon
@@ -231,8 +298,9 @@ final class ContextMenuBinder: NSObject, UIContextMenuInteractionDelegate {
                 .flatMap { $0.isEmpty ? nil : UIImage(systemName: $0) }
             let actions = item.actions
             let action = UIAction(title: title, image: image, identifier: UIAction.Identifier(item.id)) { [weak self] _ in
-                self?.runAfterMenuCloses(actions)
+                if immediate { self?.viewModel?.executeContextMenuActions(actions) } else { self?.runAfterMenuCloses(actions) }
             }
+            if let selected = item.selected, viewModel.resolvePropertyToBool(selected) == true { action.state = .on }
             if let subtitle = item.subtitle {
                 let resolved = viewModel.resolvePropertyToString(subtitle)
                 if !resolved.isEmpty { action.subtitle = resolved }
@@ -243,15 +311,17 @@ final class ContextMenuBinder: NSObject, UIContextMenuInteractionDelegate {
                 attributes.insert(.disabled)
             }
             action.attributes = attributes
-            children.append(action)
+            sections[sections.count - 1].append(action)
         }
-        return children.isEmpty ? nil : UIMenu(children: children)
+        let groups = sections.filter { !$0.isEmpty }
+        if groups.count <= 1 { return groups.first.map { UIMenu(children: $0) } }
+        return UIMenu(children: groups.map { UIMenu(title: "", options: .displayInline, children: $0) })
     }
 
     /// VoiceOver: each visible item as a custom action on the element.
     private func updateAccessibilityActions() {
         guard let host, let viewModel, let menu else { return }
-        host.accessibilityCustomActions = menu.items.compactMap { item in
+        host.accessibilityCustomActions = menu.items.filter { !$0.isDivider }.compactMap { item in
             if let hidden = item.hidden, viewModel.resolvePropertyToBool(hidden) == true { return nil }
             if let enabled = item.isEnabled, viewModel.resolvePropertyToBool(enabled) == false { return nil }
             let actions = item.actions

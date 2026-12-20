@@ -29,6 +29,10 @@ public final class PropertyResolver {
     ///   - context: Variable context for evaluation
     /// - Returns: Resolved string with expressions evaluated
     public func resolve(_ value: String, context: VariableContext) throws -> Any {
+        try resolve(value, context: context, blankUndefined: false)
+    }
+
+    private func resolve(_ value: String, context: VariableContext, blankUndefined: Bool) throws -> Any {
         syncEvaluatorLocale()
         let trimmed = value.trimmingCharacters(in: .whitespaces)
 
@@ -44,7 +48,13 @@ public final class PropertyResolver {
             }
         }
 
-        return try resolveInterpolated(value, context: context)
+        return try resolveInterpolated(value, context: context, blankUndefined: blankUndefined)
+    }
+
+    /// An action's value: a name that is not defined inside a text reads as empty;
+    /// a whole `{{expr}}` that fails still throws (variables.md, Expressions that fail).
+    public func resolveBlankingUndefinedParts(_ value: String, context: VariableContext) throws -> Any {
+        try resolve(value, context: context, blankUndefined: true)
     }
 
     /// Resolve expressions and always return a string (for text properties)
@@ -53,15 +63,26 @@ public final class PropertyResolver {
         return stringify(result)
     }
 
+    /// A text shown to the user (a label's text): a name that is not defined
+    /// at all (a screen parameter that was not given) reads as empty instead of
+    /// leaving the raw `{{…}}` on screen. Other errors keep the expression.
+    public func resolveDisplayText(_ value: String, context: VariableContext) throws -> String {
+        do {
+            return stringify(try resolve(value, context: context, blankUndefined: true))
+        } catch VariableError.undefinedVariable {
+            return ""
+        }
+    }
+
     /// Pipeline: i18n lookup (for `.key`) → `{{var}}` interpolation on the
     /// looked-up text. A missed key resolves to the key itself.
     public func resolveLocalizedToString(_ value: LocalizedString, context: VariableContext) throws -> String {
         switch value {
         case .literal(let s):
-            return try resolveToString(s, context: context)
+            return try resolveDisplayText(s, context: context)
         case .key(let k):
             let raw = translationStore?.lookup(key: k) ?? k
-            return try resolveToString(raw, context: context)
+            return try resolveDisplayText(raw, context: context)
         }
     }
 
@@ -96,7 +117,7 @@ public final class PropertyResolver {
         evaluator.translationLookup = { [weak store] key in store?.lookup(key: key) }
     }
 
-    private func resolveInterpolated(_ value: String, context: VariableContext) throws -> String {
+    private func resolveInterpolated(_ value: String, context: VariableContext, blankUndefined: Bool) throws -> String {
         var result = ""
         var remaining = value[...]
 
@@ -119,6 +140,8 @@ public final class PropertyResolver {
                 let node = try parser.parse(fullExpression)
                 let evaluated = try evaluator.evaluate(node, context: context)
                 result += stringify(evaluated)
+            } catch VariableError.undefinedVariable where blankUndefined {
+                // A name that is not defined (a parameter not given) shows nothing.
             } catch {
                 // On error, keep the original expression
                 result += fullExpression

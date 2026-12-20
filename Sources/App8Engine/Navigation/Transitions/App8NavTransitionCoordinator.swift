@@ -19,6 +19,8 @@ final class App8NavTransitionCoordinator: NSObject, UINavigationControllerDelega
 
     /// Active interactive-pop driver for the visible custom-interactive screen.
     private var interactiveDriver: App8InteractiveTransitionDriver?
+    /// The pop of a visible screen whose transition has `follow: free`.
+    private(set) var freeDrag: FreeDragPopTransition?
 
     weak var navigationController: UINavigationController?
 
@@ -96,6 +98,7 @@ final class App8NavTransitionCoordinator: NSObject, UINavigationControllerDelega
         _ navigationController: UINavigationController,
         interactionControllerFor animationController: UIViewControllerAnimatedTransitioning
     ) -> UIViewControllerInteractiveTransitioning? {
+        if let freeDrag, freeDrag.isInteracting { return freeDrag }
         guard let interactiveDriver, interactiveDriver.isInteracting else { return nil }
         return interactiveDriver
     }
@@ -109,6 +112,8 @@ final class App8NavTransitionCoordinator: NSObject, UINavigationControllerDelega
         pruneTransitions(keeping: navigationController.viewControllers)
         pendingCustomPush = false
         configureInteractivePop(for: navigationController)
+        // A push or pop inside a sheet: its new front screen's swipeToDismiss counts.
+        (navigationController.parent as? ModalViewController)?.updateSwipeToDismiss()
         DispatchQueue.main.async { [weak self] in self?.refreshDelegateIfNeeded() }
         NotificationCenter.default.post(name: .app8ScreenContextChanged, object: nil)
     }
@@ -136,10 +141,27 @@ final class App8NavTransitionCoordinator: NSObject, UINavigationControllerDelega
         // Tear down any previous custom driver.
         interactiveDriver?.detach()
         interactiveDriver = nil
+        freeDrag?.detach()
+        freeDrag = nil
 
-        if wantsCustomInteractive, let resolved {
-            // Custom interactive pop: disable the system gesture, drive our own.
+        if wantsCustomInteractive, let resolved, let config = resolved.interactive,
+           config.follow == .free, resolved.kind == .shared || resolved.kind == .custom {
+            // A free drag: the screen follows the finger and shrinks into a card.
             navigationController.interactivePopGestureRecognizer?.isEnabled = false
+            Self.setContentPop(navigationController, enabled: false)
+            let free = FreeDragPopTransition(resolved: resolved, config: config) { [weak navigationController] in
+                navigationController?.popViewController(animated: true)
+            }
+            free.attach(to: navigationController.view,
+                        bar: navigationController.isNavigationBarHidden ? nil : navigationController.navigationBar)
+            free.onCancelled = { [weak navigationController] in
+                if let navigationController { Self.repairNavigationBar(navigationController) }
+            }
+            freeDrag = free
+        } else if wantsCustomInteractive, let resolved {
+            // Custom interactive pop: disable the system gestures, drive our own.
+            navigationController.interactivePopGestureRecognizer?.isEnabled = false
+            Self.setContentPop(navigationController, enabled: false)
             let config = resolved.interactive ?? .init(enabled: true, edge: nil, threshold: 0.3, velocity: 800)
             let driver = App8InteractiveTransitionDriver(
                 edge: resolved.edge,
@@ -176,6 +198,18 @@ final class App8NavTransitionCoordinator: NSObject, UINavigationControllerDelega
             // unless the visible screen opts out via `swipeBackEnabled: false`.
             navigationController.interactivePopGestureRecognizer?.delegate = self
             navigationController.interactivePopGestureRecognizer?.isEnabled = canPop && allowsSwipeBack
+            Self.setContentPop(navigationController, enabled: true)
+        }
+    }
+
+    /// iOS 26's content back swipe (a pan from anywhere, the system's second
+    /// parallax pan) stays on while a screen's pop is the engine's own: it took
+    /// every touch at the left edge first and, as the delegate answers the
+    /// transition methods, never popped, so the engine's edge pan never began
+    /// and the screen could not be swiped back (0.7.26 as well).
+    static func setContentPop(_ navigationController: UINavigationController, enabled: Bool) {
+        if #available(iOS 26.0, *) {
+            navigationController.interactiveContentPopGestureRecognizer?.isEnabled = enabled
         }
     }
 

@@ -51,6 +51,9 @@ extension CBaseViewModel {
                 self?.runPhotoCallbacks(onCancel, context: context, store: store)
             case .error(let code, let message):
                 self?.runPhotoCallbacks(onError, context: context.overlaying("error", value: ["code": code, "message": message]), store: store)
+            case .movie(let temp, _):
+                try? FileManager.default.removeItem(at: temp)
+                self?.runPhotoCallbacks(onError, context: context.overlaying("error", value: ["code": "failed", "message": "the picker returned a video"]), store: store)
             case .image(let image, let source):
                 Task { @MainActor [weak self] in
                     let stored = await Task.detached(priority: .userInitiated) { () -> StoredPhoto? in
@@ -83,9 +86,12 @@ extension CBaseViewModel {
         for child in actions { executeAction(child, context: context, store: store) }
     }
 
+    /// `deletePhoto`: a `photo://` reference removes the photo, a `video://` one the video and its poster.
     func runDeletePhoto(_ action: DSL.Model.Action, context: VariableContext) {
-        guard let raw = action.ref,
-              let id = PhotoStore.photoId(resolveActionValue(raw, context: context)) else { return }
+        guard let raw = action.ref else { return }
+        let value = resolveActionValue(raw, context: context)
+        if let id = VideoStore.videoId(value) { return VideoStore.delete(appId: service.context.persistenceId, id: id) }
+        guard let id = PhotoStore.photoId(value) else { return }
         PhotoStore.delete(appId: service.context.persistenceId, id: id)
     }
 }

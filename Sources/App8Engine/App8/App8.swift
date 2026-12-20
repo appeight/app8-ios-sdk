@@ -31,15 +31,35 @@ public struct App8 {
         #endif
     }()
 
-    /// Removes the `persist: true` variables and the stored photos (photos.md) of every app on this device
-    /// (Android `App8.clearPersistedData(context)`). Hosts call it when their
-    /// signed-in user changes so the next user's apps start from their initial
-    /// values. Close running instances first: they keep their values in memory
-    /// and would write them back.
+    /// First step of an account change (host-integration.md, "Account change"): everything of the
+    /// old session stops. Running calls, app-scope requests and live subscriptions end and write
+    /// nothing; the `persist: true` variables and the stored photos (photos.md) of every app on
+    /// this device are removed; queries on screen go back to loading and send nothing. Until
+    /// `startSession()`, calls wait, except those with `"session": "none"` (sign-in).
+    /// Close running instances first if the next account must start from initial values: they
+    /// keep their values in memory and would write them back.
     @MainActor
-    public static func clearPersistedData() {
+    public static func endSession() {
+        App8Session.end()
         VariablePersistence.clearAll()
         PhotoStore.clearAll()
+        VideoStore.clearAll()
+    }
+
+    /// Second step of an account change: call it once `prepareRequest` adds the new account's
+    /// credentials. Waiting calls go out and queries on screen load again.
+    @MainActor
+    public static func startSession() {
+        App8Session.start()
+    }
+
+    /// `endSession()` and `startSession()` at once (Android `App8.clearPersistedData(context)`).
+    /// Call it only after the host has changed its credentials: queries on screen load again
+    /// right away, through `prepareRequest`.
+    @MainActor
+    public static func clearPersistedData() {
+        endSession()
+        startSession()
     }
 }
 
@@ -161,7 +181,9 @@ final class A8: App8.DebugInstance {
         }
 
         context.appBackground = AppBackgroundView.resolve(app.background, resolver: appService.styleResolver)
+        MaterialView.defaultImageFillLoader = appService
         let root = App8RootViewController(app: app, context: context)
+        if let id = app.overlay?.component { root.overlay = (id, appService, app.overlay?.level ?? .top) }
 
         context.screenLoader = self
         let coordinator = FlowCoordinator(app: app, screenLoader: self, appService: appService, context: context)
@@ -173,6 +195,7 @@ final class A8: App8.DebugInstance {
         } catch {
             return appService.renderErrorScreen(errorText: "Failed to start app: \(error.localizedDescription)")
         }
+        attachRouter(app: app, appService: appService, coordinator: coordinator)
 
         return root
     }
@@ -196,7 +219,9 @@ final class A8: App8.DebugInstance {
         }
 
         context.appBackground = AppBackgroundView.resolve(app.background, resolver: appService.styleResolver)
+        MaterialView.defaultImageFillLoader = appService
         let root = App8RootViewController(app: app, context: context)
+        if let id = app.overlay?.component { root.overlay = (id, appService, app.overlay?.level ?? .top) }
 
         let coordinator = FlowCoordinator(
             app: app,
@@ -213,6 +238,7 @@ final class A8: App8.DebugInstance {
         } catch {
             return appService.renderErrorScreen(errorText: "Failed to start flow: \(error.localizedDescription)")
         }
+        attachRouter(app: app, appService: appService, coordinator: coordinator)
 
         return root
     }
@@ -220,6 +246,35 @@ final class A8: App8.DebugInstance {
     public func stopApp() {
         flowCoordinator?.stop()
         flowCoordinator = nil
+        context.router?.coordinator = nil
+    }
+
+    // MARK: - Routes (routes.md)
+
+    /// A link handed over before the app description had loaded.
+    private var earlyLink: URL?
+
+    @discardableResult
+    public func open(link: URL) -> Bool {
+        // The open web flow's return link closes it and opens nothing else.
+        if context.webFlow?.take(link) == true { return true }
+        guard let router = context.router else {
+            // Before the app has loaded: kept and tried with the first screen.
+            earlyLink = link
+            return true
+        }
+        return router.open(url: link)
+    }
+
+    private func attachRouter(app: DSL.Model.App, appService: App8Service, coordinator: FlowCoordinator) {
+        appService.setFlows(app.flows)
+        let router = context.router ?? RouteRouter(app: app, service: appService, context: context)
+        context.router = router
+        if let link = earlyLink {
+            earlyLink = nil
+            router.open(url: link)
+        }
+        router.coordinator = coordinator
     }
 
     private var infrastructureReady = false
@@ -684,6 +739,7 @@ extension A8 {
         guard let appService else {
             throw Error.serviceNotAvailable
         }
+        MaterialView.defaultImageFillLoader = appService
 
         let component = try await loadScreen(id: screenId)
         let analysis = try await performAnalysis(screenId: screenId)

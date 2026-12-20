@@ -8,6 +8,13 @@ class App8RootViewController: UIViewController {
 
     private var currentFlowViewController: UIViewController?
 
+    /// app.json `overlay` (AppOverlay.swift): set by the app before it shows.
+    var overlay: (componentId: String, service: App8Service, level: DSL.Model.App.Overlay.Level)?
+    /// Above the app's window, when this controller owns it.
+    private(set) var overlayWindow: AppOverlayWindow?
+    /// Inside this controller's view, when a host embeds it.
+    private(set) var overlayView: AppOverlayView?
+
     init(app: DSL.Model.App, context: App8Context) {
         self.context = context
         defaultUserInterfaceStyle = app.defaultUserInterfaceStyle?.ui
@@ -35,6 +42,7 @@ class App8RootViewController: UIViewController {
     /// The current flow's top screen decides the status bar style (a screen's
     /// `userInterfaceStyle`); a host that embeds this controller forwards to it.
     override var childForStatusBarStyle: UIViewController? { currentFlowViewController }
+    override var childForStatusBarHidden: UIViewController? { currentFlowViewController }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -45,15 +53,58 @@ class App8RootViewController: UIViewController {
         if let defaultUserInterfaceStyle, view.window?.rootViewController === self {
             view.window?.overrideUserInterfaceStyle = defaultUserInterfaceStyle
         }
+        installOverlay()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        // The app left its window (stopped, or replaced by the host).
+        if view.window == nil { removeOverlay() }
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
     }
 
+    /// Draws the overlay: in a window of its own above the app's window
+    /// when this controller is that window's root (so it covers modals too),
+    /// else, and for `level: belowModals`, on top of this controller's view
+    /// (above every screen and the tab bar, under what is presented).
+    private func installOverlay() {
+        guard let overlay, overlayWindow == nil, overlayView == nil, let window = view.window else { return }
+        if overlay.level == .top, window.rootViewController === self, let scene = window.windowScene {
+            let host = AppOverlayViewController()
+            host.appRoot = self
+            let overlayWindow = AppOverlayWindow(windowScene: scene)
+            overlayWindow.windowLevel = window.windowLevel + 1
+            overlayWindow.overrideUserInterfaceStyle = window.overrideUserInterfaceStyle
+            overlayWindow.backgroundColor = .clear
+            overlayWindow.rootViewController = host
+            overlayWindow.frame = window.frame
+            host.overlayView.backgroundColor = .clear
+            host.overlayView.render(overlay.componentId, service: overlay.service)
+            overlayWindow.isHidden = false
+            self.overlayWindow = overlayWindow
+        } else {
+            let overlayView = AppOverlayView(frame: view.bounds)
+            overlayView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.addSubview(overlayView)
+            overlayView.render(overlay.componentId, service: overlay.service)
+            self.overlayView = overlayView
+        }
+    }
+
+    func removeOverlay() {
+        overlayWindow?.isHidden = true
+        overlayWindow = nil
+        overlayView?.removeFromSuperview()
+        overlayView = nil
+    }
+
     func embedFlow(_ flowViewController: UIViewController) {
         currentFlowViewController = flowViewController
         embed(flowViewController)
+        if let overlayView { view.bringSubviewToFront(overlayView) }
         setNeedsStatusBarAppearanceUpdate()
     }
 
@@ -87,6 +138,7 @@ class App8RootViewController: UIViewController {
         newFlowVC.view.alpha = 0
 
         view.addSubview(newFlowVC.view)
+        if let overlayView { view.bringSubviewToFront(overlayView) }
 
         UIView.animate(withDuration: 0.3, animations: {
             newFlowVC.view.alpha = 1

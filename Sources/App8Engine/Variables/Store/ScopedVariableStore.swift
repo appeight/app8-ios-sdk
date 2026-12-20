@@ -125,7 +125,7 @@ public final class ScopedVariableStore: VariableStoreProtocol {
             }
 
             try updateComputedVariable(variable: variable)
-        } else if let rawValue = definition.rawInitialValue as? String, rawValue.contains("{{") {
+        } else if !definition.initialValueIsLiteral, let rawValue = definition.rawInitialValue as? String, rawValue.contains("{{") {
             // initialValue is an expression string — evaluate it against the current context
             do {
                 let node = try parser.parse(rawValue)
@@ -134,7 +134,9 @@ public final class ScopedVariableStore: VariableStoreProtocol {
                     variable.setValueUnchecked(evaluatedValue)
                 }
             } catch {
-                logger?.error("Failed to evaluate initialValue expression '\(rawValue)' for '\(name)': \(error)")
+                // Never the raw "{{…}}" text (variables.md, Expressions that fail): the type's empty value.
+                variable.setValueUnchecked(definition.type == .object ? nil : definition.type.defaultValue())
+                logger?.warning("initialValue \(rawValue) for '\(name)' could not be resolved (\(error)); the variable starts empty")
             }
         }
 

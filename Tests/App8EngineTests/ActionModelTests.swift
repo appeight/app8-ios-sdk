@@ -33,11 +33,11 @@ func showAlertDecodesWithAllProperties() throws {
     #expect(action.type == .showAlert)
     #expect(action.alertTitle == "Delete?")
     #expect(action.alertMessage == "This cannot be undone.")
-    #expect(action.alertActions?.count == 2)
-    #expect(action.alertActions?[0].title == "Cancel")
-    #expect(action.alertActions?[0].style == .cancel)
-    #expect(action.alertActions?[1].title == "Delete")
-    #expect(action.alertActions?[1].style == .destructive)
+    #expect(action.alertActions?.items.count == 2)
+    #expect(action.alertActions?.items[0].title == "Cancel")
+    #expect(action.alertActions?.items[0].style == .cancel)
+    #expect(action.alertActions?.items[1].title == "Delete")
+    #expect(action.alertActions?.items[1].style == .destructive)
 }
 
 @Test
@@ -68,8 +68,8 @@ func showAlertActionWithFollowUp() throws {
     }
     """
     let action = try decodeAction(json)
-    #expect(action.alertActions?[0].actions.first?.type == .updateVariable)
-    #expect(action.alertActions?[0].actions.first?.variableName == "confirmed")
+    #expect(action.alertActions?.items[0].actions.first?.type == .updateVariable)
+    #expect(action.alertActions?.items[0].actions.first?.variableName == "confirmed")
 }
 
 // MARK: - haptic Action

@@ -145,6 +145,32 @@ extension DSL.Model {
         let badge: String?
         /// This tab's badge background (hex). Overrides the bar's `badgeColor`.
         let badgeColor: String?
+        /// `isHidden`: a boolean or an expression over app variables, live
+        /// (tab-bar-screen.md, Hidden tabs). Nil: shown. Since 0.7.27.
+        var isHidden: String? = nil
+
+        private enum CodingKeys: String, CodingKey { case id, label, icon, screen, badge, badgeColor, isHidden }
+
+        init(id: String, label: String, icon: String, screen: String, badge: String? = nil, badgeColor: String? = nil, isHidden: String? = nil) {
+            self.id = id
+            self.label = label
+            self.icon = icon
+            self.screen = screen
+            self.badge = badge
+            self.badgeColor = badgeColor
+            self.isHidden = isHidden
+        }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            label = try c.decode(String.self, forKey: .label)
+            icon = try c.decode(String.self, forKey: .icon)
+            screen = try c.decode(String.self, forKey: .screen)
+            badge = try c.decodeIfPresent(String.self, forKey: .badge)
+            badgeColor = try c.decodeIfPresent(String.self, forKey: .badgeColor)
+            isHidden = c.decodeFlagIfPresent(forKey: .isHidden)
+        }
     }
 
     /// Content for tab bar screens
@@ -169,6 +195,32 @@ extension DSL.Model {
         /// `selectionIndicatorColor`: the platform bar's selected-item highlight.
         /// Nil: black 10% on a light bar, white 10% on a dark one. Since 0.7.9.
         var selectionIndicatorColor: String? = nil
+        /// `tabTransition` (tab-bar-screen.md, Tab transition): how the content
+        /// changes on a tab change. Nil: at once. Since 0.7.27.
+        var tabTransition: TabTransition? = nil
+
+        struct TabTransition: Decodable, Sendable {
+            enum Kind: String, Sendable { case none, fade }
+            var type: Kind = .none
+            var animation: DSL.Model.Animation?
+
+            private enum CodingKeys: String, CodingKey { case type, animation }
+
+            init(type: Kind = .none, animation: DSL.Model.Animation? = nil) {
+                self.type = type
+                self.animation = animation
+            }
+
+            /// Lenient: an unknown type is `none`, a mistyped animation the default.
+            init(from decoder: any Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                type = ((try? c.decodeIfPresent(String.self, forKey: .type)) ?? nil).flatMap(Kind.init(rawValue:)) ?? .none
+                animation = (try? c.decodeIfPresent(DSL.Model.Animation.self, forKey: .animation)) ?? nil
+            }
+
+            /// The fade's default: 0.2 s ease-out.
+            static let defaultAnimation = DSL.Model.Animation.Inline(id: nil, duration: 0.2, delay: 0, timing: .curve(.easeOut), options: [])
+        }
 
         struct TabBarStyle: Decodable, Sendable {
             var glassAppearance: DSL.Model.Style.GlassAppearance?

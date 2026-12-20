@@ -18,7 +18,7 @@ final class OperationRunner {
         let next: Any?
     }
 
-    private unowned let service: ComponentService
+    unowned let service: ComponentService
     private(set) var operations: [String: DSL.Model.Operation] = [:]
     private let resolver = PropertyResolver()
 
@@ -31,18 +31,30 @@ final class OperationRunner {
             service.context.logger.warning("operation.unknown: '\(name)' is not in app.operations")
             return Answer(response: .init(status: 0, body: NSNull(), headers: [:]), result: NSNull(), next: nil)
         }
+        if operation.live == true {
+            service.context.logger.warning("operation.live: '\(name)' is a live source; runOperation and paging do not apply")
+            return Answer(response: .init(status: 0, body: NSNull(), headers: [:]), result: NSNull(), next: nil)
+        }
         var context = VariableContext(store: service.appVariableStore).overlaying("params", value: params)
         if let paging = operation.paging {
             context = context.overlaying("page", value: ["cursor": page.cursor, "size": paging.size ?? 20, "index": page.index])
         }
-        let request = ActionHTTPRequest.make(
+        let dataSource = service.dataSource, logger = service.context.logger, bound = operation.session != "none"
+        let response = await ActionHTTPRequest.send(
             method: operation.method,
-            url: "\(value(operation.url, context))",
+            url: "\(value(operation.url ?? "", context))",
             headers: (operation.headers ?? [:]).mapValues { "\(value($0, context))" },
-            body: operation.body.map { value($0.value, context) }
-        )
-        let dataSource = service.dataSource
-        let response = await ActionHTTPRequest.perform(request, session: service.context.urlSession) { try await dataSource.prepareRequest($0) }
+            body: operation.body.map { value($0.value, context) },
+            appId: service.context.persistenceId,
+            session: service.context.urlSession,
+            onFailure: { logger.warning("operation '\(name)': \($0)") }
+        ) { request in
+            let mine = await App8Session.enter(bound: bound)
+            let prepared = try await dataSource.prepareRequest(request)
+            try await App8Session.check(mine, bound: bound)
+            try Task.checkCancellation()
+            return prepared
+        }
         guard response.isSuccess else { return Answer(response: response, result: NSNull(), next: nil) }
         let answered = context.overlaying("response", value: response.dictionary)
         let next = operation.paging?.next.map { value($0, answered) }
@@ -54,7 +66,7 @@ final class OperationRunner {
     }
 
     /// Resolves expressions at any depth. One that has no value (a missing key) is null, not its own text.
-    private func value(_ raw: Any, _ context: VariableContext) -> Any {
+    func value(_ raw: Any, _ context: VariableContext) -> Any {
         if let string = raw as? String {
             guard string.contains("{{") else { return string }
             return (try? resolver.resolve(string, context: context)) ?? NSNull()

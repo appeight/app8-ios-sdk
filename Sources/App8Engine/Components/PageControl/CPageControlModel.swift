@@ -18,9 +18,13 @@ extension DSL.Model.Component {
             /// Look of the capsule and dots (`automatic`, `light`, `dark`).
             /// Missing or unknown: `automatic`. Since 0.7.16.
             let style: Look
+            /// `backgroundStyle` (page-control.md, "System dots", 0.7.27): when set, the system
+            /// `UIPageControl` with that background style draws instead of the media capsule.
+            /// Unknown values read as `automatic`.
+            let backgroundStyle: UIPageControl.BackgroundStyle?
 
             private enum CodingKeys: String, CodingKey {
-                case numberOfPages, currentPage, bindVariable, hidesForSinglePage, style
+                case numberOfPages, currentPage, bindVariable, hidesForSinglePage, style, backgroundStyle
             }
 
             init(from decoder: Decoder) throws {
@@ -30,6 +34,12 @@ extension DSL.Model.Component {
                 bindVariable = try c.decodeIfPresent(String.self, forKey: .bindVariable)
                 hidesForSinglePage = try c.decodeIfPresent(Bool.self, forKey: .hidesForSinglePage)
                 style = Look(rawValue: (try? c.decodeIfPresent(String.self, forKey: .style)) ?? "") ?? .automatic
+                switch (try? c.decodeIfPresent(String.self, forKey: .backgroundStyle)) ?? nil {
+                case nil: backgroundStyle = nil
+                case "prominent": backgroundStyle = .prominent
+                case "minimal": backgroundStyle = .minimal
+                default: backgroundStyle = .automatic
+                }
             }
         }
 

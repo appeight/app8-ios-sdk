@@ -41,21 +41,23 @@ class CTextViewViewModel: CBaseViewModel<DSL.Model.Component.TextView.C> {
             return
         }
 
-        // View -> Variable
+        // View -> Variable: 50 ms after the last change, or at once before an
+        // action runs or when the field loses focus (BoundTextWriter).
+        let writer = BoundTextWriter { [weak self] newText in
+            guard let self else { return }
+            self.currentText = newText
+            do {
+                try self.variableStore.setValue(name: bindVar, value: newText)
+            } catch {
+                self.service.context.logger.error("Failed to update variable '\(bindVar)': \(error)")
+            }
+        }
+        boundWriter = writer
         textChanged
             .filter { [weak self] _ in
                 !(self?.isUpdatingFromVariable ?? false)
             }
-            .debounce(for: .milliseconds(50), scheduler: DispatchQueue.main)
-            .sink { [weak self] newText in
-                guard let self = self else { return }
-                self.currentText = newText
-                do {
-                    try self.variableStore.setValue(name: bindVar, value: newText)
-                } catch {
-                    service.context.logger.error("Failed to update variable '\(bindVar)': \(error)")
-                }
-            }
+            .sink { text in writer.changed(text) }
             .store(in: &cancellables)
 
         // Variable -> View
@@ -69,14 +71,29 @@ class CTextViewViewModel: CBaseViewModel<DSL.Model.Component.TextView.C> {
             }
             .sink { [weak self] text in
                 guard let self = self else { return }
+                self.boundWriter?.cancel()
+                // Only while the field takes the text: the change UIKit reports
+                // for it is not typing. Typing right after is (it used to be
+                // dropped for 100 ms, and the variable lagged behind the field).
                 self.isUpdatingFromVariable = true
                 self.currentText = text
                 self.externalTextUpdate.send(text)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    self.isUpdatingFromVariable = false
-                }
+                self.isUpdatingFromVariable = false
             }
             .store(in: &cancellables)
+    }
+
+    /// `text` without `bindVariable` follows its expression (text-view.md):
+    /// a text that arrives after the first layout (loaded data) is shown.
+    /// Not while the view is edited: the person's text stays.
+    func followTextProperty(editing: Bool) {
+        guard currentProperties.bindVariable == nil, let raw = currentProperties.text, !editing else { return }
+        let text = resolvePropertyToString(raw)
+        guard text != currentText else { return }
+        isUpdatingFromVariable = true
+        currentText = text
+        externalTextUpdate.send(text)
+        isUpdatingFromVariable = false
     }
 
     func isCharacterAllowed(_ string: String, in range: NSRange, currentText: String) -> Bool {
@@ -89,5 +106,11 @@ class CTextViewViewModel: CBaseViewModel<DSL.Model.Component.TextView.C> {
         return true
     }
 
+    /// Writes the bound variable now if a change is waiting.
+    func flushBoundText() {
+        boundWriter?.flush()
+    }
+
+    private var boundWriter: BoundTextWriter?
     private var cancellables = Set<AnyCancellable>()
 }

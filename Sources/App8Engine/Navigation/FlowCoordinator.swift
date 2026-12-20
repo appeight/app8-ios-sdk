@@ -173,9 +173,11 @@ final class FlowCoordinator {
         // to be gone and then runs on the presenting screen's stack.
         if case .dismiss = request.type {
             let previous = context.pendingDismissal
+            let count = request.dismissCount
+            let result = request.result
             let gate = Task { @MainActor [weak self] in
                 await previous?.value
-                await self?.currentFlowViewController?.dismissModalAndWait()
+                await self?.currentFlowViewController?.dismissModalAndWait(count: count, result: result)
             }
             context.pendingDismissal = gate
             Task { @MainActor [weak self] in
@@ -188,6 +190,8 @@ final class FlowCoordinator {
         }
 
         let gate = context.pendingDismissal
+        // A flow step that replaces the step under it (flows.md): read while the action posts.
+        let replacing = context.flowReplacing
         if gate == nil, case .push = request.type, let prepared = request.preparedScreen,
            request.transition?.kind == DSL.Model.ScreenTransition.Resolved.Kind.none,
            currentFlowViewController?.pushPrepared(prepared) == true {
@@ -196,18 +200,62 @@ final class FlowCoordinator {
         Task { @MainActor in
             await gate?.value
             do {
-                try await handleRequest(request)
+                try await handleRequest(request, afterDismiss: gate != nil)
+                if let replacing, case .push = request.type { self.dropStepUnderTop(replacing) }
             } catch {
                 context.logger.critical("Navigation error: \(error.localizedDescription)")
             }
         }
     }
 
-    private func handleRequest(_ request: NavigationRequest) async throws {
+    /// A pushed flow step with `history: "replace"`: the step under it leaves
+    /// the stack once the push has finished, so back skips it.
+    private func dropStepUnderTop(_ replacing: Set<String>) {
+        let top = currentFlowViewController?.presentedModal?.topScreenViewController ?? currentFlowViewController?.topScreenViewController
+        guard let nav = top?.navigationController else { return }
+        let drop = { [weak nav] in
+            guard let nav else { return }
+            var stack = nav.viewControllers
+            guard stack.count >= 2, let below = stack[stack.count - 2] as? ScreenViewController,
+                  let id = below.screenId, replacing.contains(id) else { return }
+            stack.remove(at: stack.count - 2)
+            nav.setViewControllers(stack, animated: false)
+        }
+        if let coordinator = nav.transitionCoordinator {
+            coordinator.animate(alongsideTransition: nil) { _ in MainActor.assumeIsolated { drop() } }
+        } else {
+            drop()
+        }
+    }
+
+    /// `afterDismiss`: the request waited for a `dismiss` before it in the same
+    /// action list. A modal under the one that closed did not see it (it was
+    /// covered then), so its push or pop is carried out here.
+    private func handleRequest(_ request: NavigationRequest, afterDismiss: Bool = false) async throws {
+        if afterDismiss, let modal = currentFlowViewController?.presentedModal {
+            switch request.type {
+            case .push(let screenId, let params):
+                try await modal.pushScreen(id: screenId, params: params, transition: request.transition, animated: true)
+                return
+            case .pop:
+                if modal.stackDepth > 1 { modal.popScreen(animated: true) }
+                return
+            case .popToRoot:
+                modal.popToRoot()
+                return
+            default:
+                break
+            }
+        }
         switch request.type {
         case .push(let screenId, let params):
             // When a modal is presented, the modal handles push/pop itself.
             guard currentFlowViewController?.presentedModal == nil else { return }
+            // `over: "tabs"`: on the flow's stack, over the tab bar screen.
+            if request.overTabs, let flowVC = currentFlowViewController,
+               try await flowVC.pushOverTabs(id: screenId, params: params, transition: request.transition, prepared: request.preparedScreen) {
+                return
+            }
             if let prepared = request.preparedScreen {
                 currentFlowViewController?.pushBuiltScreen(prepared, transition: request.transition)
                 return
@@ -237,7 +285,10 @@ final class FlowCoordinator {
                 style: style,
                 detents: detents,
                 grabber: grabber,
-                transition: request.transition
+                appBackground: request.appBackground ?? true,
+                transition: request.transition,
+                onFailure: request.onFailure,
+                onResult: request.onResult
             )
             emitVisibleContext()
 

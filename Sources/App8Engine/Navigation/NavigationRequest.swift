@@ -51,6 +51,33 @@ public struct NavigationRequest {
     /// pushed synchronously, without a transition.
     var preparedScreen: UIViewController?
 
+    /// `selectTab` with `reselect: true`: on the selected tab, pop to its root, else scroll to the top.
+    var reselect = false
+
+    /// A flow step with `history: "replace"` (flows.md): once pushed, the screen
+    /// under it goes when it is one of these.
+    var replacing: Set<String>?
+
+    /// A modal's `appBackground` (navigation.md): false leaves the app background out
+    /// behind its screens, so the system's sheet material shows.
+    var appBackground: Bool?
+
+    /// A push with `over: "tabs"` (navigation.md, Push above the tab bar): on
+    /// the flow's stack, over the tab bar screen, not on the selected tab's.
+    var overTabs = false
+
+    /// A modal that cannot open (an anchored popup whose anchor is not on
+    /// screen) calls this instead: the action's `onFailure`.
+    var onFailure: (@MainActor () -> Void)?
+
+    /// `.presentModal`: the opening action's `onResult` (navigation.md,
+    /// "Result from a modal"), called once with the result when it closes.
+    var onResult: (@MainActor (Any?) -> Void)?
+
+    /// `.dismiss`: the result for the opener, and how many modals close.
+    var result: Any?
+    var dismissCount = 1
+
     public init(type: NavigationRequestType) {
         self.type = type
         self.transition = nil

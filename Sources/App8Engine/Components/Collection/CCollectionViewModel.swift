@@ -474,6 +474,112 @@ final class CCollectionViewModel: CBaseViewModel<CollectionContent> {
         return resolveColor(raw, context: VariableContext(store: cellStore))
     }
 
+    // MARK: - Reorder
+
+    /// `reorder.enabled` now (default true); false without `reorder`.
+    var reorderEnabled: Bool {
+        guard let reorder = component.properties.reorder else { return false }
+        guard currentSections.count == 1 || reorder.acrossSections else { return false }
+        guard let raw = reorder.enabled else { return true }
+        return resolvePropertyToBool(raw) ?? false
+    }
+
+    /// The variable a `data` of the bare form `{{name}}` reads, when it exists.
+    var reorderVariable: String? {
+        guard let data = component.properties.data?.trimmingCharacters(in: .whitespaces),
+              data.hasPrefix("{{"), data.hasSuffix("}}") else { return nil }
+        let name = String(data.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }),
+              variableStore.hasVariable(name: name) else { return nil }
+        return name
+    }
+
+    /// The item at `from` moved to `to` (one section): the sections follow at
+    /// once, a `data` variable is written in the new order, then `onReorder` runs.
+    func commitReorder(from: Int, to: Int) {
+        guard from != to, let section = currentSections.first,
+              section.items.indices.contains(from), section.items.indices.contains(to) else { return }
+        var items = section.items
+        let moved = items.remove(at: from)
+        items.insert(moved, at: to)
+        let values = items.map { $0.data.value }
+        let reindexed = items.enumerated().map { ItemWrapper(index: $0.offset, data: $0.element.data, templateKey: $0.element.templateKey, sectionTemplate: $0.element.sectionTemplate) }
+        let updated = Section(key: section.key, items: reindexed, definition: section.definition)
+        sectionsSubject.send([updated])
+        if let name = reorderVariable {
+            try? variableStore.setValue(name: name, value: values)
+        }
+        guard let actions = component.properties.reorder?.onReorder, !actions.isEmpty else { return }
+        let id = valueAtKeyPath(moved.data.value, keyPath: component.properties.changes?.itemId ?? "id") ?? NSNull()
+        executeActions(actions, scope: ["reorder": ["items": values, "from": from, "to": to, "id": id, "item": moved.data.value, "fromSection": section.key, "toSection": section.key]], label: "onReorder")
+    }
+
+    /// The definition a section was made from (by its resolved key).
+    private func definition(of section: Section) -> DSL.Model.Component.Collection.SectionDefinition? {
+        let key = section.definition ?? section.key
+        return component.properties.sectionDefinitions?.first { def in
+            (def.key.contains("{{") ? "\(resolveProperty(def.key))" : def.key) == key
+        }
+    }
+
+    /// Whether section `index` takes the dragged `item` (collections.md,
+    /// "Across sections"): its definition's `accepts`, else `reorder.accepts`,
+    /// with `item` and `section` in scope. No expression: yes.
+    func reorderAccepts(_ item: Any, intoSection index: Int) -> Bool {
+        guard currentSections.indices.contains(index) else { return false }
+        let section = currentSections[index]
+        guard let raw = definition(of: section)?.accepts ?? component.properties.reorder?.accepts else { return true }
+        let context = getVariableContext()
+            .overlaying("item", value: item)
+            .overlaying("section", value: ["key": section.key, "$index": index, "items": section.items.map { $0.data.value }])
+        guard let value = try? PropertyResolver().resolve(raw, context: context) else { return false }
+        return BoolCoercion.coerce(value) ?? false
+    }
+
+    /// The variable a definition's `data` of the bare form `{{name}}` reads.
+    private func variable(of section: Section) -> String? {
+        guard section.definition == nil, let data = definition(of: section)?.data.trimmingCharacters(in: .whitespaces),
+              data.hasPrefix("{{"), data.hasSuffix("}}") else { return nil }
+        let name = String(data.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }),
+              variableStore.hasVariable(name: name) else { return nil }
+        return name
+    }
+
+    /// An item moved from one section to another (`reorder.acrossSections`):
+    /// the sections follow at once; definitions that read one variable each get
+    /// it written; `onReorder` runs with both sections' keys and places.
+    func commitReorder(from: IndexPath, to: IndexPath) {
+        if from.section == to.section, currentSections.count == 1 { return commitReorder(from: from.item, to: to.item) }
+        var sections = currentSections
+        guard sections.indices.contains(from.section), sections.indices.contains(to.section),
+              sections[from.section].items.indices.contains(from.item), from != to else { return }
+        var source = sections[from.section].items
+        let moved = source.remove(at: from.item)
+        var target = from.section == to.section ? source : sections[to.section].items
+        let place = min(max(0, to.item), target.count)
+        target.insert(ItemWrapper(index: place, data: moved.data, templateKey: moved.templateKey, sectionTemplate: from.section == to.section ? moved.sectionTemplate : (target.first?.sectionTemplate ?? definition(of: sections[to.section])?.templateName ?? moved.sectionTemplate)), at: place)
+        let reindex = { (items: [ItemWrapper]) in items.enumerated().map { ItemWrapper(index: $0.offset, data: $0.element.data, templateKey: $0.element.templateKey, sectionTemplate: $0.element.sectionTemplate) } }
+        let fromSection = sections[from.section], toSection = sections[to.section]
+        if from.section == to.section {
+            sections[to.section] = Section(key: toSection.key, items: reindex(target), definition: toSection.definition)
+        } else {
+            sections[from.section] = Section(key: fromSection.key, items: reindex(source), definition: fromSection.definition)
+            sections[to.section] = Section(key: toSection.key, items: reindex(target), definition: toSection.definition)
+        }
+        sectionsSubject.send(sections)
+        let sourceValues = (from.section == to.section ? target : source).map { $0.data.value }
+        let targetValues = target.map { $0.data.value }
+        if let name = variable(of: toSection) { try? variableStore.setValue(name: name, value: targetValues) }
+        if from.section != to.section, let name = variable(of: fromSection) { try? variableStore.setValue(name: name, value: sourceValues) }
+        guard let actions = component.properties.reorder?.onReorder, !actions.isEmpty else { return }
+        let id = valueAtKeyPath(moved.data.value, keyPath: component.properties.changes?.itemId ?? "id") ?? NSNull()
+        executeActions(actions, scope: ["reorder": [
+            "items": targetValues, "fromItems": sourceValues, "item": moved.data.value,
+            "from": from.item, "to": place, "fromSection": fromSection.key, "toSection": toSection.key, "id": id,
+        ]], label: "onReorder")
+    }
+
     // MARK: - Selection
 
     func handleSelection(at indexPath: IndexPath) {
@@ -625,6 +731,34 @@ final class CCollectionViewModel: CBaseViewModel<CollectionContent> {
         })
     }
 
+    /// `scrollToItem`: the item whose identity (the value at `changes.itemId`,
+    /// else `id`) reads as `id`; the first one when several do.
+    func indexPath(ofItem id: String, in sections: [Section]) -> IndexPath? {
+        let key = component.properties.changes?.itemId ?? "id"
+        for (s, section) in sections.enumerated() {
+            for (i, item) in section.items.enumerated()
+            where Self.identityText(valueAtKeyPath(item.data.value, keyPath: key)) == id {
+                return IndexPath(item: i, section: s)
+            }
+        }
+        return nil
+    }
+
+    /// A value as identity text: strings as they are, whole numbers without a
+    /// fraction; nothing for null, empty text and other kinds.
+    static func identityText(_ value: Any?) -> String? {
+        switch value {
+        case let s as String: return s.isEmpty ? nil : s
+        case let i as Int: return String(i)
+        case let d as Double where d.isFinite:
+            return d == d.rounded() && abs(d) < 1e15 ? String(Int(d)) : String(d)
+        case let n as NSNumber: return identityText(n.doubleValue)
+        case let b as Bool: return b ? "true" : "false"
+        case let v as AnyCodableValue: return identityText(v.value)
+        default: return nil
+        }
+    }
+
     /// Update item variable in an existing ViewModel's store
     func updateItemVariable(in viewModel: ComponentViewModelAbstract, with item: ItemWrapper) {
         var itemValue: Any = item.data.value
@@ -632,6 +766,8 @@ final class CCollectionViewModel: CBaseViewModel<CollectionContent> {
             dict["$index"] = item.index
             itemValue = dict
         }
+        // The same item again (an equal list sent on): the cell keeps what it shows.
+        if ValueEquality.equal(viewModel.variableStore.getValue(name: "item"), itemValue) { return }
         try? viewModel.variableStore.setValue(name: "item", value: itemValue)
     }
 

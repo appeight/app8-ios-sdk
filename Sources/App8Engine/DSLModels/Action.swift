@@ -5,6 +5,9 @@ extension DSL.Model {
         case longPress
         // TextField triggers
         case onTextChange
+        case onSubmit           // Return on a text field (before its `tap` actions)
+        case onFocus            // a text field or text view gains the focus (0.7.27)
+        case onBlur             // … and loses it
         // Collection triggers
         case onItemTap
         case onRefresh
@@ -25,6 +28,11 @@ extension DSL.Model {
         case onVideoStall       // buffering (timeControlStatus -> .waitingToPlayAtSpecifiedRate)
         case onVideoError       // AVPlayerItem.status == .failed
         case onTimeMark         // a marks[] boundary crossed (overlay: $markId)
+        // webView triggers (0.7.27; scope `navigation`, `error`)
+        case onNavigate
+        case onLoad
+        case onError
+        case codeDetected       // a camera read a code (camera.md, Reading codes; 0.7.27)
     }
 
     public struct Action: Decodable, Sendable {
@@ -46,6 +54,8 @@ extension DSL.Model {
         var presentation: PresentationStyle?    // How to present (push, sheet, fullScreen, etc.)
         var detents: [SheetDetent]?             // For native sheets: medium | large | <points> | "NN%"
         var grabber: Bool?                      // For native sheets: show the drag grabber (default true)
+        var appBackground: Bool?                // A modal: draw the app background behind its screens (default true)
+        var over: String?                       // A push: "tabs" pushes on the flow's stack, over the tab bar screen
         var transition: ScreenTransition?       // Custom screen transition (overrides screen/app defaults)
 
         // State
@@ -103,12 +113,20 @@ extension DSL.Model {
         var body: AnyCodableValue?
         /// request: variable that receives `{ status, body, headers }`.
         var resultVariable: String?
+        /// request: variable that follows the call from 0 to 1 (body sent, then answered). Since 0.7.27.
+        /// `scope: app` keeps the call and its callbacks going when the screen is gone; `id` names it for `cancelRequest`.
+        var progressVariable: String?
+        /// request: "none" sends it between `App8.endSession()` and `startSession()` (sign-in). Since 0.7.27.
+        var session: String?
         /// request / reloadDatasource: run on success (request: 2xx, with
         /// `response` in scope). One action or an array.
         var onSuccess: ActionList?
         /// request / reloadDatasource: run on failure (request: any other
         /// status, or status 0 for a network failure / timeout / host rejection).
         var onError: ActionList?
+        /// navigation: runs when the screen cannot open, e.g. an anchored
+        /// popup whose anchor is not on screen (transitions.md, Anchored popup).
+        var onFailure: ActionList?
 
         // Operations
         /// runOperation: name in `app.operations`.
@@ -123,11 +141,32 @@ extension DSL.Model {
         // Tab selection
         var tabIndex: Int?                         // Index of tab to select (0-based)
         var tabId: String?                         // ID of tab to select (alternative to index)
+        /// selectTab: on the selected tab, pop to its root, else scroll to the top (actions.md, Select Tab). Since 0.7.27.
+        var reselect: Bool?
 
         // Alert
         var alertTitle: String?                    // Alert title
         var alertMessage: String?                  // Alert message
-        var alertActions: [AlertAction]?            // Alert buttons
+        var alertActions: AlertActionList?          // Alert buttons: a list, or one object read as a list of one
+        var style: LenientText?                    // showAlert: "actionSheet" (0.7.27); otherwise ignored
+        var anchor: AlertAnchor?                   // showAlert actionSheet: the component it points at (0.7.27)
+        var component: LenientText?                // takePhoto / startRecording / stopRecording: the camera's id (0.7.27)
+
+        /// A text field that reads anything else as absent (a key other
+        /// action types may use with another shape).
+        struct LenientText: Decodable, Sendable {
+            let value: String?
+            init(from decoder: any Decoder) throws { value = try? decoder.singleValueContainer().decode(String.self) }
+        }
+
+        /// `anchor` of an action sheet: `{ "component": "<id>" }`, leniently.
+        struct AlertAnchor: Decodable, Sendable {
+            let component: String?
+            private enum CodingKeys: String, CodingKey { case component }
+            init(from decoder: any Decoder) throws {
+                component = (try? decoder.container(keyedBy: CodingKeys.self)).flatMap { try? $0.decodeIfPresent(String.self, forKey: .component) }
+            }
+        }
 
         // Haptic
         var hapticStyle: HapticStyle?              // Feedback type: light, medium, heavy, success, warning, error, selection
@@ -142,6 +181,13 @@ extension DSL.Model {
         var url: String?                            // URL to open (supports expressions)
         var urlPresentation: URLPresentation?       // How to present: external (default), sheet, fullScreen
 
+        // openRoute (routes.md): a path, with an optional query (expression)
+        var path: String?
+
+        // flow (flows.md): the flow's id, and the step after which to look
+        var flow: String?
+        var from: String?
+
         // Emit (host event bus)
         /// Event name for `.emit` actions. Convention: dotted lowercase
         /// (e.g. `connect.tapped`). Host code filters on this.
@@ -149,6 +195,9 @@ extension DSL.Model {
         /// Payload values support `{{var}}` interpolation in string values;
         /// non-string scalars pass through unchanged.
         var payload: [String: AnyCodableValue]?
+
+        /// requestPermission: notifications | contacts | camera | photos | microphone (0.7.27).
+        var permission: String?
 
         // requestNotificationPermission: what runs after the answer
         var onGranted: ActionList?
@@ -165,10 +214,33 @@ extension DSL.Model {
         var quality: AnyCodableValue?
         /// capturePhoto: chooser texts `camera`, `library`, `cancel` (expressions).
         var labels: [String: String]?
+        /// captureVideo: the camera stops recording after this many seconds (number or expression). Since 0.7.27.
+        var maxDuration: AnyCodableValue?
+        var to: AnyCodableValue?                   // seekVideo: seconds (0.7.27)
         /// capturePhoto: runs when the user closes the camera, library or chooser.
+        /// openURL web flow: runs when the user closes the flow.
         var onCancel: ActionList?
-        /// deletePhoto: the `photo://` reference (expression).
+        /// openURL: makes a web flow; the link start that closes it (expression). Since 0.7.27.
+        var returnURL: String?
+        /// openURL web flow: runs on the return, with `returned` in scope.
+        var onReturn: ActionList?
+        /// deletePhoto: the `photo://` or `video://` reference (expression).
         var ref: String?
+
+        /// dismiss: the value handed to the action that opened the modal (`onResult`, 0.7.27).
+        var result: AnyCodableValue?
+        /// dismiss: how many modals to close, from the top (default 1, 0.7.27).
+        var count: AnyCodableValue?
+        /// navigation presenting a modal: runs with `result` once the modal has closed (0.7.27).
+        var onResult: ActionList?
+
+        /// readClipboard: `true` only tells which kinds the clipboard holds, without the paste prompt (0.7.27).
+        var check: AnyCodableValue?
+
+        /// wait: the delay in seconds (number or expression).
+        var seconds: AnyCodableValue?
+        /// wait: a name; a wait with the same id on the same screen starts again.
+        var id: String?
 
         enum URLPresentation: String, Decodable, Sendable {
             case external   // Default: hand off to system (UIApplication.shared.open) — Safari app, Phone, Mail, etc.
@@ -176,21 +248,37 @@ extension DSL.Model {
             case fullScreen // In-app SFSafariViewController presented full screen
         }
 
+        /// `alertActions`: an array, or a bare object read as an array of one (0.7.27).
+        struct AlertActionList: Decodable, Sendable {
+            let items: [AlertAction]
+            init(_ items: [AlertAction]) { self.items = items }
+            init(from decoder: any Decoder) throws {
+                if let list = try? [AlertAction](from: decoder) { items = list }
+                else { items = [try AlertAction(from: decoder)] }
+            }
+        }
+
         struct AlertAction: Decodable, Sendable {
+            /// The title: text, or an expression (with `item` / `index` in an entry from `data`).
             let title: String
             let style: AlertActionStyle?
+            /// An entry from a list (0.7.27): one button per element of the
+            /// array this expression gives, with `item` and `index` in scope.
+            let data: String?
             /// Actions to run, in order, when this alert button is tapped:
             /// `action` is one action or a list, like every other trigger.
             /// A list used to fail to decode, so a button with several
             /// actions did nothing.
             let actions: [Action]
 
-            enum CodingKeys: String, CodingKey { case title, style, action }
+            enum CodingKeys: String, CodingKey { case title, style, action, data }
 
             init(from decoder: any Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 title = try c.decode(String.self, forKey: .title)
-                style = try c.decodeIfPresent(AlertActionStyle.self, forKey: .style)
+                // An unknown style is read as default rather than dropping the alert.
+                style = (try? c.decodeIfPresent(String.self, forKey: .style)).flatMap { AlertActionStyle(rawValue: $0) }
+                data = try? c.decodeIfPresent(String.self, forKey: .data)
                 if let list = try? c.decodeIfPresent([Action].self, forKey: .action) {
                     actions = list
                 } else {
@@ -235,9 +323,12 @@ extension DSL.Model {
 
             // Haptic feedback
             case haptic                   // Trigger haptic feedback
+            case requestReview            // Ask the system for its review prompt (it decides whether it shows)
 
             // URL
             case openURL                  // Open a URL in Safari/system handler
+            case openRoute                // Navigate by one of the app's routes (routes.md)
+            case flow                     // Show the first step of a flow whose `when` holds (flows.md)
 
             // Host event bus — engine forwards `name` + `payload` to subscribers
             // registered via `App8.Instance.subscribe(...)`. The engine itself
@@ -271,13 +362,28 @@ extension DSL.Model {
             case loadMore                 // Load a query variable's next page
             case patchArrayItem           // Write the `set` fields of the items matched by `matchBy`
             case reloadDatasource         // Refetch `source` and update every variable bound to it
+            case cancelRequest            // Stop the running `request` with `id` (0.7.27)
 
             // Notification permission: system prompt once, then onGranted / onDenied
             case requestNotificationPermission
+            case requestPermission        // One permission's system prompt; onSuccess / onError (0.7.27)
+            case openSettings             // The app's page in Settings (0.7.27)
 
             // Photos (photos.md): camera / library into a stored `photo://` reference
             case capturePhoto
+            case captureVideo
+            case takePhoto                // The camera component's photo (camera.md, 0.7.27)
+            case startRecording           // The camera component's recording (camera.md, 0.7.27)
+            case stopRecording
+            case seekVideo                // Move a video component (video.md, Position and control; 0.7.27)
             case deletePhoto
+
+            // System (actions.md, 0.7.27)
+            case copyToClipboard          // `value` onto the system clipboard
+            case share                    // System share sheet with `items`; onSuccess / onCancel
+            case wait                     // `then` after `seconds`; same `id` restarts
+            case readClipboard            // The clipboard's text, link and picture; onSuccess sees `clipboard` (0.7.27)
+            case importImage              // A picture from an https address into the photo store; onSuccess sees `photo` (0.7.27)
 
             /// Variable-store actions run by `VariableActionHandler`.
             var isVariableAction: Bool {
@@ -323,6 +429,7 @@ extension DSL.Model {
             case large              // system full height
             case fixed(Double)      // absolute height in points
             case fraction(Double)   // 0…1 of the largest detent height
+            case content            // as tall as the screen's content, following it (0.7.27)
 
             public init(from decoder: any Decoder) throws {
                 let c = try decoder.singleValueContainer()
@@ -335,6 +442,7 @@ extension DSL.Model {
                 switch s.lowercased() {
                 case "medium": self = .medium
                 case "large":  self = .large
+                case "content": self = .content
                 default:
                     if s.hasSuffix("%"), let pct = Double(s.dropLast()) {
                         self = .fraction(pct / 100)

@@ -39,6 +39,7 @@ final class StyledTabBarView: UIView {
     /// The template bar's scope (`tabs`, `selectedTab`, `selectedIndex`, `selectionProgress`).
     private var scope: ScopedVariableStore?
     private var rendered = false
+    private var backgroundRendered = false
     /// `background` naming a fill / material style: a DSL view draws it.
     var backgroundStyleId: String?
     /// `shape: edge`: square corners, the background continued below the
@@ -129,16 +130,20 @@ final class StyledTabBarView: UIView {
         backgroundView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height + (isEdge ? bottomExtension : 0))
         // On iOS 26 the bar is a floating capsule: a solid or styled
         // background takes its shape. An edge stripe stays square.
+        // A style background carries the corner in its own material (see
+        // `backgroundCorner`), so its shadow is drawn outside the shape: a
+        // clipped background view cut the shadow off.
+        let clips = backgroundStyleId == nil
         if let drawnCornerRadius {
             backgroundView.layer.cornerRadius = min(drawnCornerRadius, bounds.height / 2)
             backgroundView.layer.cornerCurve = .continuous
-            backgroundView.clipsToBounds = true
+            backgroundView.clipsToBounds = clips
         } else if isEdge {
             backgroundView.layer.cornerRadius = 0
         } else if #available(iOS 26.0, *) {
             backgroundView.layer.cornerRadius = bounds.height / 2
             backgroundView.layer.cornerCurve = .continuous
-            backgroundView.clipsToBounds = true
+            backgroundView.clipsToBounds = clips
         }
         content.frame = bounds
         if !rendered, bounds.width > 0 {
@@ -195,32 +200,31 @@ final class StyledTabBarView: UIView {
         renderGlass()
         renderEdgeEffectFallback()
         let component: DSL.Model.Component.`Any`?
-        if let id = backgroundStyleId,
-           let entity = service.styleResolver?(id) as? DSL.Model.Style.Material.Entity {
-            // A material entity (blur + tint layers…): drawn directly, its
-            // layers in order, filling the bar's background.
-            let view = MaterialView()
-            view.update(material: entity.content)
-            view.isUserInteractionEnabled = false
-            view.frame = backgroundView.bounds
-            view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            backgroundView.addSubview(view)
-        } else if let id = backgroundStyleId,
-           let data = try? JSONSerialization.data(withJSONObject: ["type": "view", "id": "tabBarBackground", "content": ["style": ["material": [["id": id]]]]]),
-           var fill = try? JSONDecoder().decode(DSL.Model.Component.`Any`.self, from: data) {
-            if let resolver = service.styleResolver { fill.resolveStylePointers(resolver: resolver) }
-            let view = service.renderComponent(fill, superview: backgroundView, parentPath: "tabBar").view
-            // The rendered view has no layout of its own: pin it to the
-            // background (a bare frame is dropped when it uses Auto Layout,
-            // which left the bar with no background at all).
-            if view.superview !== backgroundView { backgroundView.addSubview(view) }
-            view.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                view.topAnchor.constraint(equalTo: backgroundView.topAnchor),
-                view.bottomAnchor.constraint(equalTo: backgroundView.bottomAnchor),
-                view.leadingAnchor.constraint(equalTo: backgroundView.leadingAnchor),
-                view.trailingAnchor.constraint(equalTo: backgroundView.trailingAnchor),
-            ])
+        let drawsBackground = !backgroundRendered
+        backgroundRendered = true
+        if drawsBackground, let id = backgroundStyleId,
+           let data = try? JSONSerialization.data(withJSONObject: ["id": id]),
+           var pointer = try? JSONDecoder().decode(DSL.Model.Style.`Any`.self, from: data) {
+            // A material or fill style, its layers in order, filling the bar's
+            // background, with the bar's corner (so a shadow layer follows it).
+            if let resolver = service.styleResolver { pointer.resolveStylePointers(resolver: resolver) }
+            let material: DSL.Model.Style.Material?
+            if let entity: DSL.Model.Style.Material.Entity = pointer.asConcreteEntity() {
+                material = entity.content
+            } else if pointer.isMaterial, pointer.asPointer() == nil {
+                material = DSL.Model.Style.Material(layers: [pointer])
+            } else {
+                material = nil
+                service.context.logger.error("tabBar.barStyle.background: no material or fill style '\(id)'")
+            }
+            if let material {
+                let view = MaterialView()
+                view.update(material: Self.withCorner(material, backgroundCorner))
+                view.isUserInteractionEnabled = false
+                view.frame = backgroundView.bounds
+                view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                backgroundView.addSubview(view)
+            }
         }
         if let name = style.component {
             component = service.resolveTemplate(named: name)
@@ -248,6 +252,28 @@ final class StyledTabBarView: UIView {
             ])
         }
         if style.component == nil { makeBadges() }
+    }
+
+    /// The bar's corner for a style background: the engine-drawn bar's
+    /// `cornerRadius`, the iOS 26 platter's capsule, none for an edge stripe.
+    private var backgroundCorner: Any? {
+        if isEdge { return nil }
+        if let drawnCornerRadius { return drawnCornerRadius * 2 >= bounds.height ? "capsule" : Double(drawnCornerRadius) }
+        if #available(iOS 26.0, *) { return "capsule" }
+        return nil
+    }
+
+    nonisolated static func cornerLayer(_ radius: Any?) -> [String: Any]? {
+        guard let radius else { return nil }
+        return ["id": "tabBarCorner", "type": "corner", "content": ["radius": radius, "curve": "continuous"]]
+    }
+
+    /// `material` with the bar's corner added, unless it has a corner of its own.
+    nonisolated static func withCorner(_ material: DSL.Model.Style.Material, _ radius: Any?) -> DSL.Model.Style.Material {
+        guard !material.layers.contains(where: { $0.type.isKeyed(.corner) }), let layer = cornerLayer(radius),
+              let data = try? JSONSerialization.data(withJSONObject: layer),
+              let corner = try? JSONDecoder().decode(DSL.Model.Style.`Any`.self, from: data) else { return material }
+        return DSL.Model.Style.Material(layers: material.layers + [corner])
     }
 
     private func define(_ store: ScopedVariableStore, _ name: String, _ value: Any) {
@@ -303,6 +329,30 @@ final class StyledTabBarView: UIView {
         if let scope { try? scope.setValue(name: "tabs", value: tabsValue()) }
         layoutBadges()
         updateAccessibility()
+    }
+
+    /// The tabs shown changed (hidden tabs): a component bar gets the new
+    /// `tabs` in its scope, a text bar is drawn again with one slot per tab.
+    func setTabs(_ newItems: [Item], selectedIndex index: Int) {
+        let selected = newItems.indices.contains(index) ? index : 0
+        guard newItems.map(\.id) != items.map(\.id) else { select(selected, animated: true); return }
+        stopAnimations()
+        items = newItems
+        selectedIndex = selected
+        progress = CGFloat(selected)
+        if let scope, style.component != nil {
+            try? scope.setMultipleValues(["tabs": tabsValue(), "selectedIndex": selected,
+                                          "selectedTab": items.indices.contains(selected) ? items[selected].id : "",
+                                          "selectionProgress": Double(selected)])
+            return
+        }
+        content.subviews.forEach { $0.removeFromSuperview() }
+        badgeLabels.forEach { $0.removeFromSuperview() }
+        badgeLabels = []
+        accessibilityItems = []
+        scope = nil
+        rendered = false
+        setNeedsLayout()
     }
 
     /// Selects `index`: instant for the screens, the indicator follows with a
@@ -373,6 +423,19 @@ final class StyledTabBarView: UIView {
             return progressLink != nil ? CGFloat((try? scope?.getValue(name: "selectionProgress") as? Double) ?? Double(progress)) : progress
         }
         return (layer.position.x - slotWidth / 2) / slotWidth
+    }
+
+    /// The item in `slot` (window coordinates) as drawn now, without the bar's
+    /// background and selection: a bar drawn by a component gives its item's
+    /// own view; otherwise the slot of the items' layer.
+    func liftSnapshot(slot: CGRect) -> (view: UIView, frame: CGRect)? {
+        if style.component != nil {
+            guard let item = PopupAnchor.itemView(in: content, slot: slot) else { return nil }
+            return PopupAnchor.liftSnapshot(of: item)
+        }
+        let local = content.convert(slot, from: nil).intersection(content.bounds)
+        guard !local.isEmpty, let view = content.resizableSnapshotView(from: local, afterScreenUpdates: false, withCapInsets: .zero) else { return nil }
+        return (view, content.convert(local, to: nil))
     }
 
     private var slotWidth: CGFloat { items.isEmpty ? 0 : bounds.width / CGFloat(items.count) }

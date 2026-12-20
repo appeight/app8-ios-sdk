@@ -73,7 +73,22 @@ class CButtonView: App8BaseView<DSL.Model.Component.Button.C>, CViewProtocol {
             button.configuration?.subtitle = currentSubtitle
         } else {
             button.setTitle(currentTitle, for: .normal)
+            applyTitleKern()
         }
+    }
+
+    /// `kerning: none` (styles.md, Kerning): the title drawn with a `.kern`
+    /// of 0 (or the fixed letter spacing); nil keeps the plain title.
+    private var titleKern: CGFloat?
+
+    private func applyTitleKern() {
+        guard let titleKern, !currentTitle.isEmpty, let font = button.titleLabel?.font else {
+            if button.attributedTitle(for: .normal) != nil, titleKern == nil { button.setAttributedTitle(nil, for: .normal) }
+            return
+        }
+        var attributes: [NSAttributedString.Key: Any] = [.font: font, .kern: titleKern]
+        if let color = button.titleColor(for: .normal) { attributes[.foregroundColor] = color }
+        button.setAttributedTitle(NSAttributedString(string: currentTitle, attributes: attributes), for: .normal)
     }
 
     // MARK: - Touch Triggers
@@ -165,10 +180,12 @@ class CButtonView: App8BaseView<DSL.Model.Component.Button.C>, CViewProtocol {
         if let textModel {
             let font = textModel.resolveUIFont()
             let color = textModel.color?.ui
+            let kern = textModel.kerning == DSL.Model.Style.TextModel.Kerning.none ? textModel.kernValue : nil
             configuration.titleTextAttributesTransformer = .init { incoming in
                 var outgoing = incoming
                 outgoing.font = font
                 if let color { outgoing.foregroundColor = color }
+                if let kern { outgoing.uiKit.kern = kern }
                 return outgoing
             }
             // A configuration title wraps by default; `numberOfLines: 1` (or a
@@ -193,6 +210,8 @@ class CButtonView: App8BaseView<DSL.Model.Component.Button.C>, CViewProtocol {
             button.setTitleColor(themedColor.ui, for: .normal)
         }
         button.titleLabel?.font = textModel.resolveUIFont()
+        titleKern = textModel.kerning == DSL.Model.Style.TextModel.Kerning.none ? textModel.kernValue : nil
+        applyTitleKern()
     }
 }
 

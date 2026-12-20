@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import Combine
 
 /// Per-instance container for engine services. Owned by the `App8.Instance` impl and
 /// threaded through internal types via init parameters.
@@ -10,6 +11,10 @@ final class App8Context {
     let layoutMode: App8LayoutMode
     let focusManager: FocusManager
     let keyboardService: KeyboardHeightServiceProtocol
+    /// A keyboard change once the app's layout has followed it: App8Service
+    /// has written `system.keyboard.height` and the live constants that read
+    /// it are applied (scroll-view.md, "A layout that moves with the keyboard").
+    let keyboardSettled = PassthroughSubject<KeyboardHeightAnimationModel, Never>()
     let translationStore: TranslationStore
 
     /// In-process bus for host-facing action events (`.emit` actions).
@@ -60,6 +65,16 @@ final class App8Context {
     /// requests posted after it (a `dismiss` followed by `navigation` in one
     /// action list) wait for it, then run on the presenting screen's stack.
     var pendingDismissal: Task<Void, Never>?
+
+    /// Opens links through the app's `routes` (routes.md); nil before the app loads.
+    var router: RouteRouter?
+
+    /// The open web flow (actions.md, "Web flow with a return"); it takes its return link first.
+    var webFlow: WebFlow?
+
+    /// Set while a flow step with `history: "replace"` posts its navigation
+    /// (flows.md): the pushed step takes the place of one of these screens.
+    var flowReplacing: Set<String>?
 
     /// Set while a context menu's `onPreviewTap` runs: the expanding preview
     /// is the transition, so a push it starts runs without one of its own

@@ -15,7 +15,9 @@ import UIKit
 final class App8DimmingPresentationController: UIPresentationController {
 
     private let dimming: DSL.Model.ScreenTransition.ResolvedDimming?
-    private let presentation: DSL.Model.ScreenTransition.ResolvedModalPresentation?
+    /// `var`: a card sized by its content (`height: "content"`) keeps its
+    /// measured height here.
+    private(set) var presentation: DSL.Model.ScreenTransition.ResolvedModalPresentation?
     private let interactive: DSL.Model.ScreenTransition.InteractiveConfig?
 
     /// Invoked when the backdrop is tapped (only when dimming is present and
@@ -25,6 +27,24 @@ final class App8DimmingPresentationController: UIPresentationController {
     /// Invoked once the engine-owned interactive sheet dismissal has fully played
     /// out, so the presenter can tear the modal down and clear its bookkeeping.
     var onInteractiveDismiss: (() -> Void)?
+
+    /// An anchored popup with `lift`: a tap on its anchor (closes the popup,
+    /// then the anchor runs its tap).
+    var onAnchorTap: (() -> Void)?
+
+    /// The lifted anchor as drawn when the popup opened: the anchor view
+    /// itself (its own shape and content, not what is behind it), in window
+    /// coordinates. Drawn above the dimming.
+    var liftSnapshot: UIView?
+
+    /// Over the lifted anchor, above the dimming: takes the tap meant for it.
+    private lazy var liftView: UIView = {
+        let view = UIView()
+        view.backgroundColor = .clear
+        view.accessibilityIdentifier = "app8.popupAnchor"
+        view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleAnchorTap)))
+        return view
+    }()
 
     /// Bottom overlap of the keyboard with the container, tracked for avoidance.
     private var keyboardOverlap: CGFloat = 0
@@ -36,7 +56,17 @@ final class App8DimmingPresentationController: UIPresentationController {
 
     private lazy var dimmingView: UIView = {
         let view = UIView()
-        view.backgroundColor = dimming?.color ?? .black
+        view.accessibilityIdentifier = "app8.dimming"
+        if let material = dimming?.material {
+            // A material instead of the colour (0.7.27): fills, gradients, blur.
+            let materialView = MaterialView()
+            materialView.isUserInteractionEnabled = false
+            view.addSubview(materialView)
+            materialView.cMakeEqualToSuperview()
+            materialView.update(material: material)
+        } else {
+            view.backgroundColor = dimming?.color ?? .black
+        }
         view.alpha = 0
         if dimming?.dismissOnTap == true {
             let tap = UITapGestureRecognizer(target: self, action: #selector(handleBackdropTap))
@@ -83,12 +113,76 @@ final class App8DimmingPresentationController: UIPresentationController {
 
     override var frameOfPresentedViewInContainerView: CGRect {
         guard let containerView else { return .zero }
+        if let layout = anchoredLayout() { return layout.frame }
         guard let presentation else { return containerView.bounds }
         return presentation.frame(
             in: containerView.bounds,
             safeArea: containerView.safeAreaInsets,
             keyboardHeight: keyboardOverlap
         )
+    }
+
+    // MARK: - Anchored popup (AnchoredPopup.swift)
+
+    /// The anchor's frame in the container, when the popup is anchored.
+    private var anchorInContainer: CGRect? {
+        guard let containerView, let frame = presentation?.anchorFrame else { return nil }
+        return containerView.convert(frame, from: nil)
+    }
+
+    private func anchoredLayout() -> AnchoredPopupLayout? {
+        guard let containerView, let presentation, let anchor = anchorInContainer else { return nil }
+        let size = presentation.size(in: containerView.bounds, safeArea: containerView.safeAreaInsets)
+        let radius = presentation.corner?.resolvedRadius(in: size) ?? 0
+        return AnchoredPopupLayout.make(anchor: anchor, cardSize: size, bounds: containerView.bounds,
+                                        safeArea: containerView.safeAreaInsets, presentation: presentation, cornerRadius: radius)
+    }
+
+    /// The card's outline with its pointer as the presented view's mask, and
+    /// room for the pointer outside the screen's safe area.
+    private func applyAnchoredChrome(_ layout: AnchoredPopupLayout) {
+        guard let presentedView, let presentation else { return }
+        let radius = presentation.corner?.resolvedRadius(in: layout.card.size) ?? 0
+        let mask = (presentedView.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
+        mask.frame = CGRect(origin: .zero, size: layout.frame.size)
+        mask.path = layout.path(cornerRadius: radius, curve: presentation.corner?.curve.ca ?? .continuous).cgPath
+        presentedView.layer.mask = mask
+        presentedView.layer.cornerRadius = 0
+        presentedView.layer.masksToBounds = false
+        let ph = CGFloat(presentation.pointer?.height ?? 0)
+        let insets = UIEdgeInsets(top: layout.edge == .bottom ? ph : 0, left: 0, bottom: layout.edge == .top ? ph : 0, right: 0)
+        if presentedViewController.additionalSafeAreaInsets != insets { presentedViewController.additionalSafeAreaInsets = insets }
+    }
+
+    /// `lift`: the anchor view itself is drawn above the dimming (what is
+    /// behind it, a bar's glass or selection, stays dimmed), and a tap on it
+    /// is taken.
+    private func applyLift() {
+        guard presentation?.lift == true, let containerView, let anchor = anchorInContainer else { return }
+        liftView.frame = anchor
+        if let snapshot = liftSnapshot, snapshot.superview !== liftView {
+            snapshot.isUserInteractionEnabled = false
+            liftView.addSubview(snapshot)
+        }
+        layoutLiftSnapshot()
+        if liftView.superview == nil {
+            if let presented = presentedView, presented.superview === containerView {
+                containerView.insertSubview(liftView, belowSubview: presented)
+            } else {
+                containerView.addSubview(liftView)
+            }
+        }
+    }
+
+    /// The snapshot keeps its window frame inside the lift view.
+    private func layoutLiftSnapshot() {
+        guard let snapshot = liftSnapshot, let containerView, let windowFrame = presentation?.liftSnapshotFrame else { return }
+        let inContainer = containerView.convert(windowFrame, from: nil)
+        snapshot.frame = inContainer.offsetBy(dx: -liftView.frame.minX, dy: -liftView.frame.minY)
+    }
+
+    @objc private func handleAnchorTap() {
+        onAnchorTap?()
     }
 
     // MARK: - Presentation lifecycle
@@ -109,10 +203,12 @@ final class App8DimmingPresentationController: UIPresentationController {
             applyShadowChrome()
         }
         applyContainerChrome()
+        applyLift()
 
-        if presentation?.avoidsKeyboard == true {
+        if presentation?.avoidsKeyboard == true, presentation?.anchorFrame == nil {
             observeKeyboard()
         }
+        measureContentHeight()
 
         guard let dimming else { return }
         let target = CGFloat(dimming.opacity)
@@ -127,6 +223,7 @@ final class App8DimmingPresentationController: UIPresentationController {
 
     override func presentationTransitionDidEnd(_ completed: Bool) {
         super.presentationTransitionDidEnd(completed)
+        if completed { contentMayHaveChanged() }
         guard completed, usesSheetInteraction, let containerView, sheetPan == nil else { return }
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleSheetPan(_:)))
         containerView.addGestureRecognizer(pan)
@@ -149,6 +246,104 @@ final class App8DimmingPresentationController: UIPresentationController {
         super.containerViewWillLayoutSubviews()
         if let containerView { dimmingView.frame = containerView.bounds }
         layoutPresentedAndShadow()
+        if presentation?.lift == true, let anchor = anchorInContainer {
+            liftView.frame = anchor
+            layoutLiftSnapshot()
+        }
+    }
+
+    // MARK: - Height from the content (transitions.md, "Height from the content")
+
+    /// The view whose constraints give the content's height: the presented
+    /// screen's own view.
+    private var contentRoot: UIView? {
+        if let modal = presentedViewController as? ModalViewController {
+            return modal.topScreenViewController?.view ?? presentedView
+        }
+        return presentedView
+    }
+
+    private var contentMeasureScheduled = false
+    /// Scroll views whose content height is a soft height in the measure.
+    private var scrollHeightConstraints: [(UIScrollView, NSLayoutConstraint, NSKeyValueObservation)] = []
+
+    /// The presented screen laid out again (its content may have changed
+    /// height): measure on the next main-queue turn, once per turn.
+    func contentMayHaveChanged() {
+        guard presentation?.height == .content, !contentMeasureScheduled else { return }
+        contentMeasureScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.contentMeasureScheduled = false
+            self.measureContentHeight(animated: self.presentedViewController.transitionCoordinator == nil)
+        }
+    }
+
+    /// `height: "content"`: the content's height at the card's width, as a
+    /// self-sizing list row is measured (its constraints to the bottom decide;
+    /// a scroll view counts with its content's height). Moves the card to it,
+    /// animated as a sheet changes detent.
+    private func measureContentHeight(animated: Bool = false) {
+        guard var presentation, presentation.height == .content,
+              let containerView, let root = contentRoot else { return }
+        let width = presentation.size(in: containerView.bounds, safeArea: containerView.safeAreaInsets).width
+        guard width > 0 else { return }
+        if abs(root.bounds.width - width) > 0.5 || root.bounds.height == 0 {
+            root.bounds.size = CGSize(width: width, height: max(root.bounds.height, 1))
+        }
+        root.layoutIfNeeded()
+        followScrollContentHeights(in: root)
+        let fitted = root.systemLayoutSizeFitting(
+            CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        ).height
+        let scale = max(containerView.traitCollection.displayScale, 1)
+        let height = (fitted * scale - 0.01).rounded(.up) / scale
+        if let old = presentation.contentHeight, abs(old - height) < 0.5 { return }
+        presentation.contentHeight = height
+        self.presentation = presentation
+        guard animated, presentedView?.window != nil else {
+            containerView.setNeedsLayout()
+            return
+        }
+        UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.layoutPresentedAndShadow()
+            self.presentedView?.layoutIfNeeded()
+        }
+    }
+
+    /// The outermost scroll views of the content get a soft height (above the
+    /// fitting's, below every required constraint) that follows their
+    /// content: the card grows with them up to `maxHeight`, then they scroll.
+    private func followScrollContentHeights(in root: UIView) {
+        var found: [UIScrollView] = []
+        func visit(_ view: UIView) {
+            for sub in view.subviews {
+                if let scroll = sub as? UIScrollView, !(sub is UITextView) { found.append(scroll) } else { visit(sub) }
+            }
+        }
+        visit(root)
+        for scroll in found where !scrollHeightConstraints.contains(where: { $0.0 === scroll }) {
+            let constraint = scroll.heightAnchor.constraint(equalToConstant: Self.contentLength(of: scroll))
+            constraint.priority = UILayoutPriority(500)
+            constraint.identifier = "app8.popupContentHeight"
+            constraint.isActive = true
+            let observation = scroll.observe(\.contentSize, options: [.new]) { [weak self] scroll, _ in
+                MainActor.assumeIsolated {
+                    guard let self, let entry = self.scrollHeightConstraints.first(where: { $0.0 === scroll }) else { return }
+                    let length = Self.contentLength(of: scroll)
+                    guard abs(entry.1.constant - length) > 0.5 else { return }
+                    entry.1.constant = length
+                    self.contentMayHaveChanged()
+                }
+            }
+            scrollHeightConstraints.append((scroll, constraint, observation))
+        }
+    }
+
+    private static func contentLength(of scroll: UIScrollView) -> CGFloat {
+        scroll.contentSize.height + scroll.contentInset.top + scroll.contentInset.bottom
     }
 
     // MARK: - Chrome
@@ -157,6 +352,10 @@ final class App8DimmingPresentationController: UIPresentationController {
     /// hugs, for a clean sheet).
     private func applyContainerChrome() {
         guard let presentation, let presentedView else { return }
+        if let layout = anchoredLayout() {
+            applyAnchoredChrome(layout)
+            return
+        }
         presentedView.layer.maskedCorners = maskedCorners(for: presentation.align)
         if let corner = presentation.corner {
             presentedView.layer.cornerCurve = corner.curve.ca
@@ -191,6 +390,11 @@ final class App8DimmingPresentationController: UIPresentationController {
 
         let frame = frameOfPresentedViewInContainerView
         presentedView?.frame = frame
+        if let layout = anchoredLayout() {
+            applyAnchoredChrome(layout)
+            syncShadow(to: frame)
+            return
+        }
         if let corner = presentation?.corner {
             // Keep the card's clip radius correct under resize / keyboard.
             presentedView?.layer.cornerRadius = corner.resolvedRadius(in: frame.size)
@@ -203,6 +407,11 @@ final class App8DimmingPresentationController: UIPresentationController {
         guard let presentation, presentation.shadow != nil else { return }
         shadowView.transform = .identity
         shadowView.frame = frame
+        if let layout = anchoredLayout() {
+            let r = presentation.corner?.resolvedRadius(in: layout.card.size) ?? 0
+            shadowView.layer.shadowPath = layout.path(cornerRadius: r).cgPath
+            return
+        }
         let radius = presentation.corner?.resolvedRadius(in: frame.size) ?? 0
         shadowView.layer.shadowPath = UIBezierPath(
             roundedRect: CGRect(origin: .zero, size: frame.size), cornerRadius: radius
@@ -258,7 +467,10 @@ final class App8DimmingPresentationController: UIPresentationController {
             isInteractingSheet = true
 
         case .changed:
-            let frame = sheetFrame(towardDismiss: towardDismiss, align: presentation.align)
+            // swipeToDismiss false: the sheet follows the finger with resistance and springs back.
+            let drag = ModalDismissBlock.blocks(presentedViewController) && towardDismiss > 0
+                ? ModalDismissBlock.resistance(towardDismiss) : towardDismiss
+            let frame = sheetFrame(towardDismiss: drag, align: presentation.align)
             card.frame = frame
             syncShadow(to: frame)
 
@@ -268,7 +480,7 @@ final class App8DimmingPresentationController: UIPresentationController {
                 : gesture.velocity(in: containerView).y
             let travel = dismissTravel(align: presentation.align)
             let progress = travel > 0 ? max(0, towardDismiss) / travel : 0
-            let dismiss = towardDismiss > 0
+            let dismiss = towardDismiss > 0 && !ModalDismissBlock.blocks(presentedViewController)
                 && (progress >= CGFloat(interactive.threshold) || velocity >= CGFloat(interactive.velocity))
             if dismiss {
                 animateSheetDismiss(align: presentation.align)
@@ -313,9 +525,18 @@ final class App8DimmingPresentationController: UIPresentationController {
         return (1 - 1 / (abs(distance) * 0.55 / d + 1)) * d
     }
 
+    /// A sheet's release: 0.3 s (back) or 0.25 s (off) ease-in-out, or the
+    /// transition's `interactive.settle` (transitions.md, Settle).
+    private func settleAnimator(defaultDuration: TimeInterval, animations: @escaping () -> Void) -> UIViewPropertyAnimator {
+        let settle = interactive?.settle
+        let timing = settle?.timingParameters ?? UICubicTimingParameters(animationCurve: .easeInOut)
+        let animator = UIViewPropertyAnimator(duration: settle?.duration ?? defaultDuration, timingParameters: timing)
+        animator.addAnimations(animations)
+        return animator
+    }
+
     private func animateSheetSettle() {
-        UIView.animate(withDuration: 0.3, delay: 0,
-                       options: [.curveEaseInOut, .beginFromCurrentState]) { [weak self] in
+        let animator = settleAnimator(defaultDuration: 0.3) { [weak self] in
             guard let self else { return }
             presentedView?.frame = sheetRestingFrame
             // The sheet's content is pinned with Auto Layout, so changing the
@@ -325,9 +546,11 @@ final class App8DimmingPresentationController: UIPresentationController {
             // hierarchy resizes together.
             presentedView?.layoutIfNeeded()
             syncShadow(to: sheetRestingFrame)
-        } completion: { [weak self] _ in
+        }
+        animator.addCompletion { [weak self] _ in
             self?.isInteractingSheet = false
         }
+        animator.startAnimation()
     }
 
     private func animateSheetDismiss(align: DSL.Model.ScreenTransition.ModalAlign) {
@@ -335,21 +558,40 @@ final class App8DimmingPresentationController: UIPresentationController {
         let rest = sheetRestingFrame
         let offY = (align == .top) ? -rest.height : containerView.bounds.maxY
         let target = CGRect(x: rest.minX, y: offY, width: rest.width, height: rest.height)
-        UIView.animate(withDuration: 0.25, delay: 0,
-                       options: [.curveEaseInOut, .beginFromCurrentState]) { [weak self] in
+        let animator = settleAnimator(defaultDuration: 0.25) { [weak self] in
             card.frame = target
             self?.dimmingView.alpha = 0
             self?.syncShadow(to: target)
-        } completion: { [weak self] _ in
+        }
+        animator.addCompletion { [weak self] _ in
             guard let self else { return }
             presentedViewController.dismiss(animated: false)
             onInteractiveDismiss?()
         }
+        animator.startAnimation()
     }
 
     // MARK: - Actions
 
     @objc private func handleBackdropTap() {
+        if ModalDismissBlock.blocks(presentedViewController) { return } // swipeToDismiss false: a tap beside it does not close it
         onBackdropTap?()
+    }
+}
+
+/// DSL `swipeToDismiss: false` (screen.md, 0.7.27) on the presented screen in front:
+/// `isModalInPresentation` on what was presented (set by the front screen of its stack).
+enum ModalDismissBlock {
+    @MainActor static func blocks(_ presented: UIViewController?) -> Bool {
+        presented?.isModalInPresentation == true
+    }
+
+    /// How far a held sheet moves for a drag toward dismissal: UIKit's resistance
+    /// for `isModalInPresentation`, measured on iOS 26 (fixture SwipeToDismiss:
+    /// 200 pt moves a page sheet 68 pt, 400 pt 102 pt): a rubber band with c 0.51
+    /// over a fixed 205 pt, whatever the sheet's height.
+    nonisolated static func resistance(_ drag: CGFloat) -> CGFloat {
+        let c: CGFloat = 0.51, d: CGFloat = 205, x = max(0, drag)
+        return (1 - 1 / (x * c / d + 1)) * d
     }
 }

@@ -8,6 +8,8 @@ extension DSL.Model.Style {
         let alignment: Alignment?
         let lineHeight: LineHeight?
         let letterSpacing: LetterSpacing?
+        /// `none` switches the font's pair kerning off (styles.md, Kerning). Since 0.7.27.
+        let kerning: Kerning?
         let numberOfLines: Int?
 
         /// How text is truncated/wrapped when it overflows. Defaults to UIKit's
@@ -35,10 +37,14 @@ extension DSL.Model.Style {
 
         @Wrapped var color: Color.Themed?
         @Wrapped var font: DSL.Model.Style.Font?
-        
+
+        /// A shadow that follows the glyphs (styles.md, Text shadow). Since 0.7.27.
+        var shadow: GlyphShadow?
+
         mutating func resolveStylePointers(resolver: (String) -> (any DSL.Model.Style.Entity)?) {
             _color.resolvePointer(type: .key(.color), resolver: resolver)
             _font.resolvePointer(type: .key(.font), resolver: resolver)
+            shadow?.layer?.resolveStylePointers(resolver: resolver)
         }
         
         func isResolved() -> Bool {
@@ -55,6 +61,30 @@ extension DSL.Model.Style {
         struct LineHeight: Decodable {
             let type: `Type`
             let value: CGFloat
+            /// Where a `fixed` line's leading goes (styles.md, Leading, 0.7.27):
+            /// `split` (default) half above and half below the glyphs, `above`
+            /// all of it above them, as UIKit draws a fixed line height.
+            var leading: Leading? = nil
+
+            enum Leading: String, SafeEnumCodable, Sendable {
+                case split, above
+                static var unknownCase: Self { .split }
+            }
+
+            private enum CodingKeys: String, CodingKey { case type, value, leading }
+
+            init(type: `Type`, value: CGFloat, leading: Leading? = nil) {
+                self.type = type
+                self.value = value
+                self.leading = leading
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                type = try c.decode(`Type`.self, forKey: .type)
+                value = try c.decode(CGFloat.self, forKey: .value)
+                leading = (try? c.decodeIfPresent(Leading.self, forKey: .leading)) ?? nil
+            }
 
             enum `Type`: String, Decodable {
                 case auto
@@ -63,6 +93,19 @@ extension DSL.Model.Style {
                 case fixed
                 case interLineSpacing
             }
+        }
+
+        enum Kerning: String, SafeEnumCodable, Sendable {
+            case auto, none
+            static var unknownCase: Self { .auto }
+        }
+
+        /// The `.kern` to set: a fixed letter spacing wins; `kerning: none`
+        /// without one is 0, which switches pair kerning off; nil leaves the
+        /// font's kerning on.
+        var kernValue: CGFloat? {
+            if let letterSpacing, letterSpacing.type == .fixed { return letterSpacing.value }
+            return kerning == DSL.Model.Style.TextModel.Kerning.none ? 0 : nil
         }
 
         struct LetterSpacing: Decodable {
@@ -161,5 +204,37 @@ extension DSL.Model.Style.TextModel {
             return custom
         }
         return UIFont.systemFont(ofSize: fontSize, weight: weight)
+    }
+}
+
+extension DSL.Model.Style {
+    /// `shadow` on text and symbols (styles.md, Text shadow, 0.7.27): the
+    /// fields of a shadow layer, as one layer or a list (its first layer
+    /// counts). Lenient: anything else is no shadow.
+    struct GlyphShadow: Decodable, Sendable {
+        var layer: Shadow.Layer?
+
+        init(from decoder: any Decoder) throws {
+            if let one = try? Shadow.Layer(from: decoder) {
+                layer = one
+            } else {
+                layer = (try? Shadow(from: decoder))?.layers.first
+            }
+        }
+
+        /// Sets `layer`'s shadow on a view's layer: drawn from what the view
+        /// draws, so it follows the glyphs of a label or the shape of a symbol.
+        @MainActor
+        static func apply(_ shadow: Shadow.Layer?, to layer: CALayer) {
+            guard let shadow else {
+                layer.shadowOpacity = 0
+                return
+            }
+            layer.shadowPath = nil
+            layer.shadowColor = shadow.color.ui.cgColor
+            layer.shadowRadius = shadow.radius
+            layer.shadowOffset = shadow.offset.cgSize
+            layer.shadowOpacity = Float(max(0, min(1, shadow.opacity)))
+        }
     }
 }

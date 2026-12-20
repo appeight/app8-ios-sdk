@@ -9,6 +9,7 @@
 
 import Foundation
 import Testing
+import UIKit
 @testable import App8Engine
 
 private typealias Transition = DSL.Model.ScreenTransition
@@ -497,4 +498,28 @@ func resolvedPresentationComputesSizedCenteredFrame() throws {
     #expect(abs(frame.height - 344 * 0.62) < 0.5)
     #expect(abs(frame.midX - bounds.midX) < 0.5)
     #expect(abs(frame.midY - bounds.midY) < 0.5)
+}
+
+/// keyboardAlignment "safeArea" (0.7.27): with the keyboard up a centred card
+/// centres between the top safe area and the keyboard's top, margins and
+/// ignoresSafeArea aside; without it, as before.
+@Test
+func keyboardAlignmentSafeAreaCentresBetweenSafeTopAndKeyboard() throws {
+    let bounds = CGRect(x: 0, y: 0, width: 400, height: 800)
+    let safe = UIEdgeInsets(top: 60, left: 0, bottom: 34, right: 0)
+    let plainJSON = #"{ "preset": "popup", "presentation": { "height": 200, "ignoresSafeArea": true, "margin": { "top": 40 } } }"#
+    let safeJSON = #"{ "preset": "popup", "presentation": { "height": 200, "ignoresSafeArea": true, "margin": { "top": 40 }, "keyboardAlignment": "safeArea" } }"#
+    let plain = try #require(Transition.resolve(try decodeTransition(plainJSON))?.presentation)
+    let safeArea = try #require(Transition.resolve(try decodeTransition(safeJSON))?.presentation)
+    // Keyboard 336: its top at 464.
+    let before: CGRect = plain.frame(in: bounds, safeArea: safe, keyboardHeight: 336)
+    let expectedBefore: CGFloat = (40 + 464) / 2
+    #expect(abs(before.midY - expectedBefore) < 0.5)
+    let after: CGRect = safeArea.frame(in: bounds, safeArea: safe, keyboardHeight: 336)
+    let expectedAfter: CGFloat = (60 + 464) / 2
+    #expect(abs(after.midY - expectedAfter) < 0.5)
+    // Keyboard down: the same frame as without it.
+    let restSafe: CGRect = safeArea.frame(in: bounds, safeArea: safe, keyboardHeight: 0)
+    let restPlain: CGRect = plain.frame(in: bounds, safeArea: safe, keyboardHeight: 0)
+    #expect(restSafe == restPlain)
 }

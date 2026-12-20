@@ -9,8 +9,21 @@ class CPageControlView: App8BaseView<DSL.Model.Component.PageControl.C>, CViewPr
     /// light or dark by `properties.style`; the DSL tint colors, when set,
     /// color the dots.
     private let pageControl = MediaPageControl()
+    /// `backgroundStyle` set (0.7.27): the system control, as the platform draws it.
+    private lazy var systemControl: UIPageControl = {
+        let control = UIPageControl()
+        control.translatesAutoresizingMaskIntoConstraints = false
+        control.addTarget(self, action: #selector(systemValueChanged), for: .valueChanged)
+        contentView.addSubview(control)
+        NSLayoutConstraint.activate([
+            control.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+            control.centerYAnchor.constraint(equalTo: contentView.centerYAnchor)
+        ])
+        return control
+    }()
+    private var usesSystem = false
 
-    override var intrinsicContentSource: UIView? { pageControl }
+    override var intrinsicContentSource: UIView? { usesSystem ? systemControl : pageControl }
 
     private var viewModel: CPageControlViewModel?
     private var propertiesCancellable: AnyCancellable?
@@ -84,6 +97,32 @@ class CPageControlView: App8BaseView<DSL.Model.Component.PageControl.C>, CViewPr
 
         pageControl.hidesForSinglePage = props.hidesForSinglePage ?? true
         pageControl.look = props.style
+
+        let system = props.backgroundStyle != nil
+        if system != usesSystem {
+            usesSystem = system
+            invalidateIntrinsicContentSize()
+        }
+        pageControl.isHidden = system
+        if system {
+            let control = systemControl
+            control.isHidden = false
+            control.backgroundStyle = props.backgroundStyle ?? .automatic
+            control.numberOfPages = pageControl.numberOfPages
+            control.currentPage = max(0, min(pageControl.currentPage, max(0, pageControl.numberOfPages - 1)))
+            control.hidesForSinglePage = pageControl.hidesForSinglePage
+            control.overrideUserInterfaceStyle = props.style == .light ? .light : props.style == .dark ? .dark : .unspecified
+            control.pageIndicatorTintColor = pageControl.pageIndicatorTintColor
+            control.currentPageIndicatorTintColor = pageControl.currentPageIndicatorTintColor
+        } else if usesSystemCreated {
+            systemControl.isHidden = true
+        }
+    }
+
+    private var usesSystemCreated: Bool { contentView.subviews.contains { $0 is UIPageControl } }
+
+    @objc private func systemValueChanged() {
+        viewModel?.pageChanged.send(systemControl.currentPage)
     }
 
     // MARK: - Interaction
@@ -108,6 +147,10 @@ class CPageControlView: App8BaseView<DSL.Model.Component.PageControl.C>, CViewPr
         // unset or invalid value keeps the style's default dots.
         pageControl.pageIndicatorTintColor = viewModel?.resolveColor(style?.pageIndicatorTintColor)
         pageControl.currentPageIndicatorTintColor = viewModel?.resolveColor(style?.currentPageIndicatorTintColor)
+        if usesSystem {
+            systemControl.pageIndicatorTintColor = pageControl.pageIndicatorTintColor
+            systemControl.currentPageIndicatorTintColor = pageControl.currentPageIndicatorTintColor
+        }
     }
 }
 

@@ -91,6 +91,43 @@ final class Engine0726Tests: XCTestCase {
         XCTAssertEqual(icon.frame.size, CGSize(width: 60, height: 120))
     }
 
+    /// A negative or null width/height from an expression is no length (0.7.27):
+    /// the constraint goes and the content decides, also after a number.
+    func testNegativeOrNullSizeIsNoLength() throws {
+        let harness = RenderHarness()
+        try harness.render("""
+        { "id": "root", "type": "view", "content": {
+          "variables": { "closed": { "type": "boolean", "initialValue": true } },
+          "layout": { "width": 390, "height": 400 },
+          "children": [
+            { "id": "box", "type": "view", "content": {
+              "layout": { "height": "{{closed ? 0 : null}}", "constraints": [ { "type": "top", "target": "superview" }, { "type": "leading", "target": "superview" }, { "type": "trailing", "target": "superview" } ] },
+              "children": [ { "id": "txt", "type": "label", "content": { "properties": { "text": "Line" }, "style": { "text": { "fontSize": 17 } },
+                "layout": { "constraints": [ { "type": "top", "target": "superview" }, { "type": "bottom", "target": "superview" }, { "type": "leading", "target": "superview" } ] } } } ] } },
+            { "id": "tag", "type": "label", "content": { "properties": { "text": "Tag" }, "style": { "text": { "fontSize": 17 } },
+              "layout": { "width": "{{closed ? 120 : -1}}", "constraints": [ { "type": "bottom", "target": "superview" }, { "type": "leading", "target": "superview" } ] } } } ] } }
+        """)
+        let window = try XCTUnwrap(harness.window)
+        let views = find(UIView.self, in: window)
+        let line = try XCTUnwrap(views.compactMap { $0 as? UILabel }.first { $0.text == "Line" })
+        let box = try XCTUnwrap(sequence(first: line.superview, next: { $0?.superview }).compactMap { $0 }.first { $0 is CView })
+        let tag = try XCTUnwrap(views.compactMap { $0 as? UILabel }.first { $0.text == "Tag" })
+        window.layoutIfNeeded()
+        XCTAssertEqual(box.frame.height, 0, accuracy: 0.5)
+        XCTAssertEqual(tag.frame.width, 120, accuracy: 0.5)
+        let store = try XCTUnwrap(harness.viewModel("root", as: CViewModel.self)).variableStore
+        try store.setValue(name: "closed", value: false)
+        settle()
+        window.layoutIfNeeded()
+        XCTAssertEqual(box.frame.height, tag.intrinsicContentSize.height, accuracy: 1, "null: the label inside decides")
+        XCTAssertEqual(tag.frame.width, tag.intrinsicContentSize.width, accuracy: 1, "-1: the text decides")
+        try store.setValue(name: "closed", value: true)
+        settle()
+        window.layoutIfNeeded()
+        XCTAssertEqual(box.frame.height, 0, accuracy: 0.5, "a number again")
+        XCTAssertEqual(tag.frame.width, 120, accuracy: 0.5)
+    }
+
     // MARK: Collections
 
     func testOneDefinitionSplitsIntoAGroupPerValue() throws {

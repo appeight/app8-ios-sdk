@@ -10,7 +10,7 @@ import UIKit
 @MainActor
 final class App8TransitionManager: NSObject, UIViewControllerTransitioningDelegate {
 
-    private let resolved: DSL.Model.ScreenTransition.Resolved
+    private(set) var resolved: DSL.Model.ScreenTransition.Resolved
 
     /// Run when the modal has fully dismissed (any trigger: button, backdrop, swipe).
     /// Set by the presenter to clear its modal bookkeeping.
@@ -20,9 +20,13 @@ final class App8TransitionManager: NSObject, UIViewControllerTransitioningDelega
     /// modal through UIKit so backdrop taps and interactive swipes both drive
     /// this transitioning delegate.
     var requestDismiss: (() -> Void)?
+    /// An anchored popup with `lift`: a tap on its anchor.
+    var onAnchorTap: (() -> Void)?
+    /// The lifted anchor drawn above the dimming (anchored popup with `lift`).
+    var liftSnapshot: UIView?
 
     private var interactiveDriver: App8InteractiveTransitionDriver?
-    private weak var presentationController: App8DimmingPresentationController?
+    private(set) weak var presentationController: App8DimmingPresentationController?
 
     init(resolved: DSL.Model.ScreenTransition.Resolved) {
         self.resolved = resolved
@@ -81,6 +85,8 @@ final class App8TransitionManager: NSObject, UIViewControllerTransitioningDelega
             interactive: resolved.interactive
         )
         controller.onBackdropTap = { [weak self] in self?.requestDismiss?() }
+        controller.onAnchorTap = onAnchorTap
+        controller.liftSnapshot = liftSnapshot
         // A frame-driven sheet plays out its own dismissal, then asks us to clear
         // the modal bookkeeping (no separate animator runs for it).
         controller.onInteractiveDismiss = { [weak self] in self?.onDismissCompleted?() }
@@ -101,6 +107,7 @@ final class App8TransitionManager: NSObject, UIViewControllerTransitioningDelega
             config: config,
             begin: { [weak self] in self?.requestDismiss?() }
         )
+        driver.isDismissBlocked = { [weak self] in ModalDismissBlock.blocks(self?.presentationController?.presentedViewController) }
         driver.attach(to: view)
         interactiveDriver = driver
     }

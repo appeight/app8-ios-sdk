@@ -37,8 +37,6 @@ class CScrollViewView: App8BaseView<DSL.Model.Component.ScrollView.C>, CViewProt
     private weak var topChildView: UIView?
     private var lastStretch: CGFloat = 0
 
-    private var focusCancellable: AnyCancellable?
-    private var keyboardCancellable: AnyCancellable?
 
     // MARK: - Auto-scroll (marquee)
 
@@ -117,47 +115,17 @@ class CScrollViewView: App8BaseView<DSL.Model.Component.ScrollView.C>, CViewProt
 
     // MARK: - Auto-scroll to Focused Input
 
+    /// scroll-view.md, "The keyboard" (KeyboardFollower).
+    private var keyboardFollower: KeyboardFollower?
+
     private func setupAutoScrollToFocus() {
-        guard let focusManager = viewModel?.service.context.focusManager else { return }
-        focusCancellable = focusManager.focusChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] focusedId in
-                guard let self, let focusedId else { return }
-                self.scrollToFocusedView(id: focusedId)
-            }
-    }
-
-    private func scrollToFocusedView(id: String) {
-        guard let viewModel else { return }
-
-        guard let focusedView = viewModel.service.componentRegistry.viewRegistry.view(forId: id),
-              focusedView.isDescendant(of: scrollContentView) else {
-            return
-        }
-
-        let keyboardHeight = viewModel.service.context.keyboardService.currentHeight
-        let frameInScrollView = focusedView.convert(focusedView.bounds, to: scrollView)
-
-        let visibleHeight = scrollView.bounds.height - keyboardHeight
-        let visibleRect = CGRect(
-            x: scrollView.contentOffset.x,
-            y: scrollView.contentOffset.y,
-            width: scrollView.bounds.width,
-            height: visibleHeight
-        )
-
-        if visibleRect.contains(frameInScrollView) {
-            return
-        }
-
-        let padding: CGFloat = 20
-        var targetRect = frameInScrollView
-        targetRect.size.height += padding
-
-        // Delay lets the keyboard animation start before scrolling.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            self?.scrollView.scrollRectToVisible(targetRect, animated: true)
-        }
+        guard let viewModel, keyboardFollower == nil else { return }
+        keyboardFollower = KeyboardFollower(
+            scrollView: scrollView, content: scrollContentView, context: viewModel.service.context,
+            isActive: { [weak self] in self.map { $0.scrollsVertically && !$0.zoomMode } ?? false },
+            room: { [weak self] in self?.scrollView.keyboardRoom ?? 0 },
+            setRoom: { [weak self] in self?.scrollView.keyboardRoom = $0 },
+            placement: { [weak self] in self?.viewModel?.component.properties.keyboardScroll ?? KeyboardScroll() })
     }
 
     override func applyStyle(
@@ -210,6 +178,7 @@ class CScrollViewView: App8BaseView<DSL.Model.Component.ScrollView.C>, CViewProt
         if let dismissMode = props.keyboardDismissMode {
             scrollView.keyboardDismissMode = dismissMode.ui
         }
+        scrollView.applyTouchDelay(props.touchDelay ?? true)
         if let decelerationRate = props.decelerationRate {
             scrollView.decelerationRate = decelerationRate.ui
         }
@@ -553,6 +522,7 @@ class CScrollViewView: App8BaseView<DSL.Model.Component.ScrollView.C>, CViewProt
         if newWindow == nil {
             stopAutoScrollDisplayLink()
         }
+        keyboardFollower?.scrollerMoves(toWindow: newWindow)
     }
 
     /// Installs the duplicated marquee content (if `infinite`) and starts the
@@ -877,6 +847,12 @@ extension CScrollViewView: NestedScrollStateRestorable {
 /// zoomable page inside a horizontal paging collection still swipes pages.
 final class App8ZoomingScrollView: UIScrollView {
 
+    /// `touchDelay: false`: a drag that starts on a control still scrolls.
+    var cancelsControlTouches = false
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        cancelsControlTouches || super.touchesShouldCancel(in: view)
+    }
+
     var passesEdgePansToPager = false
     /// `stretchesTopChild`: the pull-down at the top belongs to this scroll view
     /// (a zoom transition's interactive dismiss must not take it).
@@ -919,16 +895,29 @@ final class App8ZoomingScrollView: UIScrollView {
         }
     }
 
+    /// The part of the scroll view the keyboard covers, beyond the safe area
+    /// UIKit adds (scroll-view.md, "The keyboard"): extra bottom room while a
+    /// field inside has the focus and the keyboard is up.
+    var keyboardRoom: CGFloat = 0 {
+        didSet { if abs(oldValue - keyboardRoom) > 0.01 { updateManagedBottomInset() } }
+    }
+
     func updateManagedBottomInset() {
-        guard managesBottomInset, insetAdjustmentMode != .automatic else { return }
+        guard managesBottomInset else { return }
+        // `automatic` leaves the authored inset as it is, until the keyboard needs room.
+        if insetAdjustmentMode == .automatic, keyboardRoom == 0,
+           abs(contentInset.bottom - authoredBottomInset) < 0.5, verticalScrollIndicatorInsets.bottom == 0 { return }
         let bottom = Self.bottomContentInset(mode: insetAdjustmentMode, authored: authoredBottomInset,
-                                             safeAreaBottom: safeAreaInsets.bottom, underBottomBar: isUnderBottomBar)
+                                             safeAreaBottom: safeAreaInsets.bottom, underBottomBar: isUnderBottomBar) + keyboardRoom
         if abs(contentInset.bottom - bottom) > 0.5 { contentInset.bottom = bottom }
         let indicator = max(0, bottom - authoredBottomInset)
         if abs(verticalScrollIndicatorInsets.bottom - indicator) > 0.5 { verticalScrollIndicatorInsets.bottom = indicator }
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        // The back swipe's edge zone (BackSwipeEdge): a sideways scroll view leaves it alone.
+        if gestureRecognizer === panGestureRecognizer, contentSize.width > bounds.width + 0.5,
+           BackSwipeEdge.claims(panGestureRecognizer, in: self) { return false }
         guard passesEdgePansToPager, gestureRecognizer === panGestureRecognizer else {
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
@@ -944,5 +933,15 @@ final class App8ZoomingScrollView: UIScrollView {
             return false
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+}
+
+extension UIScrollView {
+    /// `touchDelay` (scroll-view.md, collections.md, 0.7.27): `false` turns off
+    /// `delaysContentTouches` and lets a drag that starts on a control scroll.
+    func applyTouchDelay(_ delay: Bool) {
+        delaysContentTouches = delay
+        if let own = self as? App8ZoomingScrollView { own.cancelsControlTouches = !delay }
+        if let own = self as? App8CollectionView { own.cancelsControlTouches = !delay }
     }
 }

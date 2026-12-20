@@ -149,6 +149,13 @@ class App8BaseView<Content: DSL.Model.Component.EntityContent>: UIView, App8Base
             .receive(on: DispatchQueue.main)
             .sink { [weak self, weak superview] layout in
                 guard let self, let superview else { return }
+                // Only live constants moved (layout.md, "Live constants"): at once,
+                // or with the constant's own animation.
+                if let change = layout?.liveConstantChange {
+                    return self.applyLayout(layout, in: superview, animated: false, layoutPass: { pass in
+                        AnimationRunner.run(animation: change.animation, additionalOptions: [.allowUserInteraction, .beginFromCurrentState], viewBlock: pass)
+                    })
+                }
                 self.applyLayout(layout, in: superview, animated: animated, duration: duration, options: options)
             }
 
@@ -365,7 +372,10 @@ class App8BaseView<Content: DSL.Model.Component.EntityContent>: UIView, App8Base
         in superview: UIView,
         animated: Bool = true,
         duration: TimeInterval = 0.25,
-        options: UIView.AnimationOptions = [.curveEaseInOut]
+        options: UIView.AnimationOptions = [.curveEaseInOut],
+        /// Runs the layout pass after the swap in place of the default one
+        /// (live constants with their own animation).
+        layoutPass: ((@escaping () -> Void) -> Void)? = nil
     ) {
         translatesAutoresizingMaskIntoConstraints = false
         if self.superview !== superview {
@@ -388,7 +398,9 @@ class App8BaseView<Content: DSL.Model.Component.EntityContent>: UIView, App8Base
         NSLayoutConstraint.activate(newConstraints)
         installedConstraints = newConstraints
 
-        if animated {
+        if let layoutPass {
+            layoutPass { superview.layoutIfNeeded() }
+        } else if animated {
             UIView.animate(withDuration: duration, delay: 0, options: options) {
                 superview.layoutIfNeeded()
             }

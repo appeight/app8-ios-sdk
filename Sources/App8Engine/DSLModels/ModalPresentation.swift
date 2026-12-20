@@ -24,6 +24,9 @@ extension DSL.Model.ScreenTransition {
         /// Container height. `.ratio` is valid here (a multiple of the resolved
         /// width); default `.ratio(0.62)`.
         var height: ModalDimension?
+        /// With `height: "content"`: the most the card grows to (points or
+        /// `"NN%"`). Default: the available height. Since 0.7.27.
+        var maxHeight: ModalDimension?
         /// Where the sized box sits in the available area. Default `.center`.
         var align: ModalAlign?
         /// Margins inset from the available area (safe area, unless
@@ -39,41 +42,78 @@ extension DSL.Model.ScreenTransition {
         var ignoresSafeArea: Bool?
         /// Re-center the container above the keyboard when it appears. Default `true`.
         var avoidsKeyboard: Bool?
+        /// An anchored popup (transitions.md, "Anchored popup", since 0.7.27):
+        /// the card sits beside a component or a tab instead of in the
+        /// available area; `align` does not apply.
+        var anchor: ModalAnchor?
+        /// Which side of the anchor the card sits on. Default `top`.
+        var edge: AnchorEdge?
+        /// Distance from the anchor to the card's pointer (or its edge). Default 8.
+        var spacing: Double?
+        /// A pointer at the anchor's middle, in the card's own fill and shadow.
+        var pointer: ModalPointer?
+        /// The anchor stays above the dimming and can be tapped: the tap
+        /// closes the popup and goes on to the anchor.
+        var lift: Bool?
+        /// `keyboardAlignment: "safeArea"`: with the keyboard up, a centred card
+        /// centres between the top safe area and the keyboard's top (0.7.27).
+        var keyboardAlignmentSafeArea: Bool = false
 
         private enum CodingKeys: String, CodingKey {
-            case width, height, align, margin, corner, shadow, ignoresSafeArea, avoidsKeyboard
+            case width, height, maxHeight, align, margin, corner, shadow, ignoresSafeArea, avoidsKeyboard
+            case anchor, edge, spacing, pointer, lift, keyboardAlignment
         }
 
         init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.width = try c.decodeIfPresent(ModalDimension.self, forKey: .width)
             self.height = try c.decodeIfPresent(ModalDimension.self, forKey: .height)
+            self.maxHeight = (try? c.decodeIfPresent(ModalDimension.self, forKey: .maxHeight)) ?? nil
             self.align = try c.decodeIfPresent(ModalAlign.self, forKey: .align)
             self.margin = try c.decodeIfPresent(ModalInsets.self, forKey: .margin)
             self.corner = try Self.decodeCorner(c, forKey: .corner)
             self.shadow = try c.decodeIfPresent(DSL.Model.Style.Shadow.self, forKey: .shadow)
             self.ignoresSafeArea = try c.decodeIfPresent(Bool.self, forKey: .ignoresSafeArea)
             self.avoidsKeyboard = try c.decodeIfPresent(Bool.self, forKey: .avoidsKeyboard)
+            // Lenient: a mistyped anchor field is left out.
+            self.anchor = (try? c.decodeIfPresent(ModalAnchor.self, forKey: .anchor)) ?? nil
+            self.edge = (try? c.decodeIfPresent(AnchorEdge.self, forKey: .edge)) ?? nil
+            self.spacing = (try? c.decodeIfPresent(Double.self, forKey: .spacing)) ?? nil
+            self.pointer = (try? c.decodeIfPresent(ModalPointer.self, forKey: .pointer)) ?? nil
+            self.lift = (try? c.decodeIfPresent(Bool.self, forKey: .lift)) ?? nil
+            self.keyboardAlignmentSafeArea = ((try? c.decodeIfPresent(String.self, forKey: .keyboardAlignment)) ?? nil) == "safeArea"
         }
 
         init(
             width: ModalDimension? = nil,
             height: ModalDimension? = nil,
+            maxHeight: ModalDimension? = nil,
             align: ModalAlign? = nil,
             margin: ModalInsets? = nil,
             corner: DSL.Model.Style.Corner? = nil,
             shadow: DSL.Model.Style.Shadow? = nil,
             ignoresSafeArea: Bool? = nil,
-            avoidsKeyboard: Bool? = nil
+            avoidsKeyboard: Bool? = nil,
+            anchor: ModalAnchor? = nil,
+            edge: AnchorEdge? = nil,
+            spacing: Double? = nil,
+            pointer: ModalPointer? = nil,
+            lift: Bool? = nil
         ) {
             self.width = width
             self.height = height
+            self.maxHeight = maxHeight
             self.align = align
             self.margin = margin
             self.corner = corner
             self.shadow = shadow
             self.ignoresSafeArea = ignoresSafeArea
             self.avoidsKeyboard = avoidsKeyboard
+            self.anchor = anchor
+            self.edge = edge
+            self.spacing = spacing
+            self.pointer = pointer
+            self.lift = lift
         }
 
         /// Lenient corner decode — a *superset* of `Style.Corner` so a transition
@@ -104,16 +144,24 @@ extension DSL.Model.ScreenTransition {
         /// time (`{ "preset": "sheet", "presentation": { "height": "50%" } }`).
         func merging(_ override: ModalPresentation?) -> ModalPresentation {
             guard let override else { return self }
-            return ModalPresentation(
+            var merged = ModalPresentation(
                 width: override.width ?? width,
                 height: override.height ?? height,
+                maxHeight: override.maxHeight ?? maxHeight,
                 align: override.align ?? align,
                 margin: override.margin ?? margin,
                 corner: override.corner ?? corner,
                 shadow: override.shadow ?? shadow,
                 ignoresSafeArea: override.ignoresSafeArea ?? ignoresSafeArea,
-                avoidsKeyboard: override.avoidsKeyboard ?? avoidsKeyboard
+                avoidsKeyboard: override.avoidsKeyboard ?? avoidsKeyboard,
+                anchor: override.anchor ?? anchor,
+                edge: override.edge ?? edge,
+                spacing: override.spacing ?? spacing,
+                pointer: override.pointer ?? pointer,
+                lift: override.lift ?? lift
             )
+            merged.keyboardAlignmentSafeArea = override.keyboardAlignmentSafeArea || keyboardAlignmentSafeArea
+            return merged
         }
     }
 
@@ -134,6 +182,8 @@ extension DSL.Model.ScreenTransition {
         case ratio(Double)
         /// Fill the available axis.
         case fill
+        /// (Height only) as tall as the presented screen's content (0.7.27).
+        case content
 
         private enum CodingKeys: String, CodingKey { case points, fraction, ratio, fill }
 
@@ -148,6 +198,10 @@ extension DSL.Model.ScreenTransition {
                     let trimmed = string.trimmingCharacters(in: .whitespaces).lowercased()
                     if trimmed == "fill" {
                         self = .fill
+                        return
+                    }
+                    if trimmed == "content" {
+                        self = .content
                         return
                     }
                     if trimmed.hasSuffix("%"), let pct = Double(trimmed.dropLast()) {
@@ -174,6 +228,43 @@ extension DSL.Model.ScreenTransition {
                     debugDescription: "Invalid modal dimension"
                 ))
             }
+        }
+    }
+
+    /// `presentation.anchor`: what an anchored popup points at, a component on
+    /// the screen (by id) or a tab of the tab bar.
+    struct ModalAnchor: Decodable, Sendable, Equatable {
+        var component: String?
+        var tab: String?
+    }
+
+    /// Which side of its anchor an anchored popup sits on.
+    enum AnchorEdge: String, SafeEnumCodable, Sendable {
+        case top
+        case bottom
+        static var unknownCase: Self { .top }
+    }
+
+    /// `presentation.pointer`: a triangle from the card to the anchor, `radius`
+    /// rounding its tip. Defaults 16 × 8, radius 2.
+    struct ModalPointer: Decodable, Sendable, Equatable {
+        var width: Double = 16
+        var height: Double = 8
+        var radius: Double = 2
+
+        private enum CodingKeys: String, CodingKey { case width, height, radius }
+
+        init(width: Double = 16, height: Double = 8, radius: Double = 2) {
+            self.width = width
+            self.height = height
+            self.radius = radius
+        }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            width = max(0, (try? c.decodeIfPresent(Double.self, forKey: .width)) ?? nil ?? 16)
+            height = max(0, (try? c.decodeIfPresent(Double.self, forKey: .height)) ?? nil ?? 8)
+            radius = max(0, (try? c.decodeIfPresent(Double.self, forKey: .radius)) ?? nil ?? 2)
         }
     }
 

@@ -19,6 +19,8 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
     override var intrinsicContentSource: UIView? { textView }
 
     private var viewModel: CTextViewViewModel?
+    /// The screen's focus manager, kept weakly: no `service` read in late UIKit callbacks.
+    private weak var focusManager: FocusManager?
     private var cancellables = Set<AnyCancellable>()
     private var heightConstraint: NSLayoutConstraint?
     private var placeholderStyle: DSL.Model.Style.TextModel?
@@ -38,7 +40,17 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
     }
 
     func resignFocus() {
+        resigningOnPurpose = true
         textView.resignFirstResponder()
+        resigningOnPurpose = false
+    }
+
+    /// A blur the app asked for: a menu that is open does not hold the focus then.
+    private var resigningOnPurpose = false
+
+    /// An opening or open menu leaves the focus here (MenuPresence).
+    func textViewShouldEndEditing(_ textView: UITextView) -> Bool {
+        resigningOnPurpose || !MenuPresence.isOpen
     }
 
     // MARK: - Setup
@@ -104,7 +116,9 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
 
         textView.text = viewModel.currentText
         updatePlaceholderVisibility()
+        updateHeightForAutoGrow()
 
+        focusManager = viewModel.service.context.focusManager
         viewModel.service.context.focusManager.register(id: viewModel.componentPath, view: self)
         viewModel.startEventTriggers()
     }
@@ -124,11 +138,18 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
             .sink { [weak self] text in
                 self?.textView.text = text
                 self?.updatePlaceholderVisibility()
+                self?.updateHeightForAutoGrow()
+                // Its height comes from the text (scrollEnabled false): lay out
+                // again so the screen, and a sheet sized by its content, follow.
+                self?.textView.invalidateIntrinsicContentSize()
+                self?.invalidateIntrinsicContentSize()
+                self?.screenNeedsLayout()
             }
             .store(in: &cancellables)
     }
 
     private func applyProperties(_ properties: DSL.Model.Component.TextView.Properties) {
+        viewModel?.followTextProperty(editing: textView.isFirstResponder)
         if let placeholder = properties.placeholder {
             let resolvedPlaceholder = viewModel?.resolvePropertyToString(placeholder) ?? placeholder
             placeholderLabel.text = resolvedPlaceholder
@@ -158,9 +179,19 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
             textView.autocorrectionType = autocorrect ? .yes : .no
         }
 
-        textView.isEditable = properties.isEnabled ?? true
-        textView.isScrollEnabled = properties.scrollEnabled ?? true
+        // isEnabled false on the focused view keeps the focus and refuses changes.
+        let enabled = properties.isEnabled.flatMap { viewModel?.resolvePropertyToBool($0.raw) } ?? true
+        editsRefused = !enabled
+        viewModel?.followDisabledState(enabled: enabled, focused: textView.isFirstResponder)
+        if enabled || !textView.isFirstResponder {
+            textView.isEditable = enabled
+        }
+        // autoGrow scrolls only past maxHeight (updateHeightForAutoGrow).
+        if properties.autoGrow == true { updateHeightForAutoGrow() } else { textView.isScrollEnabled = properties.scrollEnabled ?? true }
     }
+
+    /// `isEnabled` is false: no change is taken (also while focused).
+    private var editsRefused = false
 
     // MARK: - Placeholder
 
@@ -187,27 +218,52 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
     }
 
     func textViewDidBeginEditing(_ textView: UITextView) {
+        // The screen can be gone already (UIKit ends editing as it leaves the window).
+        guard viewModel?.serviceLiveness()() == true else { return }
         viewModel?.fireTrigger(.focus)
+        viewModel?.executeAction(for: .onFocus)
         if let id = focusableId {
-            viewModel?.service.context.focusManager.didFocus(id: id)
+            focusManager?.didFocus(id: id)
         }
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
-        viewModel?.fireTrigger(.blur)
-        if viewModel?.service.context.focusManager.currentFocusId == focusableId {
-            viewModel?.service.context.focusManager.didFocus(id: nil)
+        if focusManager?.currentFocusId == focusableId {
+            focusManager?.didFocus(id: nil)
         }
+        // The screen can be gone already (UIKit ends editing as it leaves the window).
+        guard viewModel?.serviceLiveness()() == true else { return }
+        viewModel?.flushBoundText()
+        if editsRefused { textView.isEditable = false }
+        if editsRefused { viewModel?.followDisabledState(enabled: false, focused: false) }
+        viewModel?.fireTrigger(.blur)
+        viewModel?.executeAction(for: .onBlur)
     }
 
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
         guard let viewModel = viewModel else { return true }
+        if editsRefused { return false }
         let currentText = textView.text ?? ""
         return viewModel.isCharacterAllowed(text, in: range, currentText: currentText)
     }
 
+    /// The screen lays out again: its frames follow the new height, and a
+    /// popup or sheet sized by its content measures again (it measures in the
+    /// screen's layout pass, which a change deep inside does not run by itself).
+    private func screenNeedsLayout() {
+        var responder: UIResponder? = self
+        while let r = responder, !(r is UIViewController) { responder = r.next }
+        (responder as? UIViewController)?.view.setNeedsLayout()
+        setNeedsLayout()
+    }
+
     // MARK: - Auto-Grow
 
+    /// `autoGrow` (text-view.md): the view is as tall as its text at its width,
+    /// between `minHeight` (44) and `maxHeight` (200), and scrolls past that.
+    /// The height is a wish below a required one, so a height in the layout wins.
+    /// Before, the height constraint was never made: a text view without a
+    /// height drew nothing and typing did not grow it.
     private func updateHeightForAutoGrow() {
         guard let viewModel = viewModel,
               viewModel.currentProperties.autoGrow == true else { return }
@@ -215,14 +271,33 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
         let maxHeight = viewModel.currentProperties.maxHeight ?? 200
         let minHeight = viewModel.currentProperties.minHeight ?? 44
 
-        let size = textView.sizeThatFits(CGSize(width: textView.bounds.width, height: .greatestFiniteMagnitude))
-        let newHeight = min(max(size.height, minHeight), maxHeight)
+        let width = bounds.width
+        let fitted = width > 0
+            ? textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+            : minHeight
+        let newHeight = min(max(fitted, minHeight), maxHeight)
 
-        if let constraint = heightConstraint {
-            constraint.constant = newHeight
+        if heightConstraint == nil {
+            let constraint = heightAnchor.constraint(equalToConstant: newHeight)
+            constraint.priority = UILayoutPriority(999)
+            constraint.isActive = true
+            heightConstraint = constraint
+        } else if heightConstraint?.constant != newHeight {
+            heightConstraint?.constant = newHeight
         }
 
-        textView.isScrollEnabled = size.height > maxHeight
+        textView.isScrollEnabled = fitted > maxHeight
+    }
+
+    private var grownAtWidth: CGFloat = -1
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // The fitting height depends on the width the layout gave.
+        if bounds.width != grownAtWidth, viewModel?.currentProperties.autoGrow == true {
+            grownAtWidth = bounds.width
+            updateHeightForAutoGrow()
+        }
     }
 
     // MARK: - Style Application
@@ -279,6 +354,13 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
         }
 
         textView.font = textModel.resolveUIFont()
+        // kerning: none (styles.md, Kerning) on the typed text; a fixed letter spacing wins.
+        if textModel.kerning == DSL.Model.Style.TextModel.Kerning.none, let kern = textModel.kernValue {
+            textView.typingAttributes[.kern] = kern
+            if !textView.text.isEmpty {
+                textView.textStorage.addAttribute(.kern, value: kern, range: NSRange(location: 0, length: textView.textStorage.length))
+            }
+        }
     }
 
     private func applyPlaceholderStyle(_ textModel: DSL.Model.Style.TextModel) {
@@ -298,7 +380,7 @@ class CTextViewView: App8BaseView<DSL.Model.Component.TextView.C>, CViewProtocol
     override func removeFromSuperview() {
         viewModel?.cancelEventTriggers()
         if let id = focusableId {
-            viewModel?.service.context.focusManager.unregister(id: id)
+            focusManager?.unregister(id: id, view: self)
         }
         cancellables.removeAll()
         super.removeFromSuperview()

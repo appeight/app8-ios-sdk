@@ -35,7 +35,9 @@ public final class Variable {
         if isComputed {
             self.value = nil
         } else {
-            self.value = definition.rawInitialValue ?? definition.type.defaultValue()
+            // An object without an initial value is null (variables.md), as on
+            // the web; the other types start at their empty value.
+            self.value = definition.rawInitialValue ?? (definition.type == .object ? nil : definition.type.defaultValue())
         }
     }
 
@@ -79,7 +81,9 @@ public final class Variable {
         guard isComputed else { return }
         let oldValue = self.value
         self.dependencies = dependencies
-        guard !Self.valuesEqual(oldValue, newValue) else { return }
+        // A computed value that comes out the same (lists and objects by content) is
+        // not sent on, so what shows it does not rebuild. Writes keep the scalar check.
+        guard !ValueEquality.equal(oldValue, newValue) else { return }
         self.value = newValue
         valueSubject.send((oldValue: oldValue, newValue: newValue))
     }

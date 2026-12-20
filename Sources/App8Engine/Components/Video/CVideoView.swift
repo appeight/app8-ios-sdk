@@ -11,7 +11,7 @@ private final class PlayerContainerView: UIView {
 
 class CVideoView: App8BaseView<DSL.Model.Component.Video.C>, CViewProtocol {
 
-    private var viewModel: CVideoViewModel?
+    private(set) var viewModel: CVideoViewModel?
     var layoutModeId: String? { viewModel?.componentPath.split(separator: ".").last.map(String.init) }
     var layoutModeContext: App8LayoutMode? { viewModel?.service.context.layoutMode }
     weak var materialView: MaterialView?
@@ -47,6 +47,11 @@ class CVideoView: App8BaseView<DSL.Model.Component.Video.C>, CViewProtocol {
     private var playbackStarted = false
     /// Pending delayed start; cancelled when off-screen / backgrounded.
     private var startDelayWorkItem: DispatchWorkItem?
+    /// `outputVariables` position/progress while playing (periodic observer of the current player).
+    private var timeObserver: Any?
+    /// A `seekVideo` before the item is ready: applied at startup instead of `startTime`.
+    private var pendingSeek: Double?
+    private var isPlayingCancellable: AnyCancellable?
     /// Monotonic token so a stale async poster load can't clobber a newer one.
     private var posterGeneration = 0
 
@@ -85,6 +90,7 @@ class CVideoView: App8BaseView<DSL.Model.Component.Video.C>, CViewProtocol {
         bindLayout(viewModel.layout, in: superview, viewRegistry: viewModel.service.componentRegistry.viewRegistry, parentComponentPath: viewModel.parentPath, keyboardService: viewModel.service.context.keyboardService, animated: animated)
         bindStyle(viewModel.style, animation: viewModel.animation)
         loadVideo(viewModel: viewModel)
+        followIsPlaying(viewModel)
     }
 
     override func applyStyle(
@@ -138,7 +144,7 @@ class CVideoView: App8BaseView<DSL.Model.Component.Video.C>, CViewProtocol {
 
     private func loadVideo(viewModel: CVideoViewModel) {
         let props = viewModel.component.properties
-        autoplay = props.autoplay
+        autoplay = viewModel.wantsPlaying ?? props.autoplay
 
         // Set gravity synchronously from the current style; the reactive `applyStyle`
         // (delivered async via the style publisher) keeps it in sync on later changes.
@@ -203,10 +209,20 @@ class CVideoView: App8BaseView<DSL.Model.Component.Video.C>, CViewProtocol {
         let effectiveUrl = resolvedUrl
             ?? (resolvedName.flatMap { $0.hasPrefix("http://") || $0.hasPrefix("https://") ? $0 : nil })
 
-        let key = effectiveUrl ?? resolvedName ?? remoteAsset.id ?? ""
+        let stored = [resolvedUrl, resolvedName].compactMap { $0 }.first { VideoStore.videoId($0) != nil }
+        let key = stored ?? effectiveUrl ?? resolvedName ?? remoteAsset.id ?? ""
         guard lastLoadedKey != key else { return }
         lastLoadedKey = key
         teardownPlayer()
+        // A video the engine stored (`video://`, photos.md "Videos"): its file on this device, or nothing.
+        if let id = VideoStore.videoId(key) {
+            showPrePlaybackPoster(videoURL: nil)
+            guard let file = VideoStore.fileURL(appId: viewModel.service.context.persistenceId, id: id) else {
+                viewModel.service.context.logger.warning("video: '\(key)' is not a stored video of this app — rendering empty")
+                return
+            }
+            return buildPlayer(url: file)
+        }
         // Show image-based posters during the download; frame-based posters are
         // filled in once `buildPlayer` has the resolved URL.
         showPrePlaybackPoster(videoURL: nil)
@@ -333,10 +349,82 @@ class CVideoView: App8BaseView<DSL.Model.Component.Video.C>, CViewProtocol {
             loops: props.loops
         )
         playbackObserver = observer
+        observer.onStatus = { [weak self] status in
+            guard let self else { return }
+            self.viewModel?.output("isPlaying", status == .playing)
+            if status != .playing { self.writePosition() }
+        }
+        if viewModel?.wantsPositionTicks == true {
+            let fps = Double(window?.screen.maximumFramesPerSecond ?? 60)
+            timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1 / max(fps, 30), preferredTimescale: 6000), queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.writePosition() }
+            }
+        }
+    }
+
+    // MARK: - Position and control (video.md, 0.7.27)
+
+    private func followIsPlaying(_ vm: CVideoViewModel) {
+        guard vm.component.properties.isPlaying != nil else { isPlayingCancellable = nil; return }
+        isPlayingCancellable = vm.variablesChanged.receiveOnMain().sink { [weak self] _ in self?.applyIsPlaying() }
+        applyIsPlaying()
+    }
+
+    private func applyIsPlaying() {
+        guard let wants = viewModel?.wantsPlaying, wants != autoplay else { return }
+        autoplay = wants
+        if wants {
+            startOrResume()
+        } else {
+            cancelStartDelay()
+            player?.pause()
+        }
+    }
+
+    /// The asset's length, loaded once the item is ready (an item's own `duration` can stay indefinite).
+    private var loadedDuration: Double = 0
+    private var durationSeconds: Double {
+        let d = player?.currentItem?.duration.seconds ?? 0
+        return d.isFinite && d > 0 ? d : loadedDuration
+    }
+
+    private func writePosition() {
+        guard let vm = viewModel, let player else { return }
+        let duration = durationSeconds
+        var position = player.currentTime().seconds
+        if !position.isFinite || position < 0 { position = 0 }
+        if duration > 0 { position = min(position, duration) }
+        let p = (position * 1000).rounded() / 1000
+        vm.output("position", p)
+        vm.output("progress", duration > 0 ? p / duration : 0)
+    }
+
+    /// `seekVideo`: seconds, clamped to the clip. A playing clip goes on; a paused one shows that frame.
+    func seek(to seconds: Double) {
+        let duration = durationSeconds
+        let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
+        guard let player, isItemReady else { pendingSeek = target; return }
+        let replay = didComplete && (duration == 0 || target < duration)
+        if replay {
+            didComplete = false
+            playbackObserver?.resetForReplay()
+            playerContainer.alpha = 1
+            hidePoster()
+        }
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.writePosition()
+                if replay, self.autoplay, self.window != nil { self.beginPlayback() }
+            }
+        }
     }
 
     private func teardownPlayer() {
         cancelStartDelay()
+        if let timeObserver { player?.removeTimeObserver(timeObserver) }
+        timeObserver = nil
+        loadedDuration = 0
         playbackObserver?.detach()
         playbackObserver = nil
         player?.pause()
@@ -358,6 +446,8 @@ class CVideoView: App8BaseView<DSL.Model.Component.Video.C>, CViewProtocol {
     private func startOrResume() {
         guard autoplay, window != nil, player != nil, isItemReady else { return }
         if didComplete {
+            // With `isPlaying` a finished clip stays at its end until a seekVideo (video.md).
+            guard viewModel?.component.properties.isPlaying == nil else { return }
             replayFromStart()
         } else if hasBegunInitialPlayback {
             beginPlayback()
@@ -370,9 +460,10 @@ class CVideoView: App8BaseView<DSL.Model.Component.Video.C>, CViewProtocol {
         hasBegunInitialPlayback = true
         cancelStartDelay()
         // Item is ready here, so this seek actually takes (unlike in `buildPlayer`).
-        if let startTime = viewModel?.component.properties.startTime, startTime > 0 {
-            player?.seek(to: CMTime(seconds: startTime, preferredTimescale: 600))
+        if let start = pendingSeek ?? viewModel?.component.properties.startTime, start > 0 {
+            player?.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         }
+        pendingSeek = nil
         let delay = viewModel?.component.properties.startDelay ?? 0
         if delay > 0 {
             let work = DispatchWorkItem { [weak self] in self?.beginPlayback() }
@@ -445,6 +536,17 @@ class CVideoView: App8BaseView<DSL.Model.Component.Video.C>, CViewProtocol {
     private func handleItemReady() {
         guard !isItemReady else { return }
         isItemReady = true
+        viewModel?.output("duration", durationSeconds)
+        writePosition()
+        if durationSeconds == 0, let asset = player?.currentItem?.asset {
+            let box = AssetBox(asset: asset)
+            Task { @MainActor [weak self] in
+                guard let d = try? await box.asset.load(.duration).seconds, d.isFinite, d > 0, let self else { return }
+                self.loadedDuration = d
+                self.viewModel?.output("duration", d)
+                self.writePosition()
+            }
+        }
         viewModel?.dispatchVideoTrigger(.onVideoReady)
         startOrResume()
     }
@@ -520,6 +622,10 @@ class CVideoView: App8BaseView<DSL.Model.Component.Video.C>, CViewProtocol {
                 .flatMap { $0.isEmpty ? nil : $0 }
             let effectiveUrl = resolvedUrl
                 ?? (resolvedName.flatMap { $0.hasPrefix("http://") || $0.hasPrefix("https://") ? $0 : nil })
+            // A stored photo (a video's `poster`, photos.md "Videos").
+            if let id = PhotoStore.photoId(resolvedUrl) ?? PhotoStore.photoId(resolvedName) {
+                return await PhotoStore.loadImage(appId: viewModel.service.context.persistenceId, id: id)
+            }
             if let data = try? await viewModel.service.dataSource.getAsset(assetId: source.id, assetName: resolvedName),
                let decoded = await ImageLoader.decodeForDisplay(data: data) {
                 return decoded
@@ -607,6 +713,9 @@ extension CVideoView: StreamingUpdatable {
         self.viewModel = vm
         bindStyle(vm.style, animation: vm.animation)
         loadVideo(viewModel: vm)
+        followIsPlaying(vm)
         return vm
     }
 }
+
+private struct AssetBox: @unchecked Sendable { let asset: AVAsset }

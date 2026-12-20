@@ -27,6 +27,9 @@ extension DSL.Model.Component.Collection {
         let templateName: String?     // Optional single template reference
         let groupBy: String?          // Splits the data into a section per group, as `properties.groupBy`
         let templateKey: String?      // Optional heterogeneous key path e.g. "item.type"
+        /// Reorder across sections (collections.md, "Across sections", 0.7.27):
+        /// an expression over the dragged `item`; false refuses it here.
+        var accepts: String? = nil
     }
 
     struct Properties: Decodable, Sendable {
@@ -69,6 +72,95 @@ extension DSL.Model.Component.Collection {
 
         // Swipe actions (vertical layouts only)
         let swipeActions: SwipeActions?
+
+        /// Keeps an item in view (collections.md, "Scroll to an Item"). Since 0.7.27.
+        let scrollToItem: ScrollToItem?
+
+        /// Items the user drags into a new order (collections.md, "Reorder"). Since 0.7.27.
+        let reorder: Reorder?
+
+        /// How an on-screen keyboard is dismissed while the list scrolls (as on a scroll view). Since 0.7.27.
+        let keyboardDismissMode: DSL.Model.Component.ScrollView.Properties.KeyboardDismissMode?
+        /// `false`: touches reach the items at once, and a drag that starts on a button still scrolls. Since 0.7.27.
+        let touchDelay: Bool?
+        /// Where a focused field comes to rest above the keyboard (collections.md, "The keyboard"). Since 0.7.27.
+        let keyboardScroll: KeyboardScroll?
+    }
+
+    /// `reorder`: `enabled` (boolean or expression, default true), `handle`
+    /// (the id of a component in the item that starts a drag at once; a long
+    /// press on the item always does), `onReorder` (actions with
+    /// `reorder.items`, `reorder.from`, `reorder.to`, `reorder.id` in scope).
+    struct Reorder: Decodable, Sendable {
+        let enabled: String?
+        let handle: String?
+        let onReorder: [DSL.Model.Action]
+        /// Items move between sections too (0.7.27).
+        let acrossSections: Bool
+        /// Whether a section takes the dragged `item` (with `section` in scope),
+        /// for every section; a definition's own `accepts` comes first.
+        let accepts: String?
+
+        private enum CodingKeys: String, CodingKey { case enabled, handle, onReorder, acrossSections, accepts }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            enabled = try c.decodeScalarOrExpressionIfPresent(forKey: .enabled)
+            handle = try? c.decodeIfPresent(String.self, forKey: .handle)
+            acrossSections = (try? c.decodeIfPresent(Bool.self, forKey: .acrossSections)) == true
+            accepts = try? c.decodeScalarOrExpressionIfPresent(forKey: .accepts)
+            onReorder = (try c.decodeIfPresent(DSL.Model.ActionList.self, forKey: .onReorder))?.actions ?? []
+        }
+    }
+
+    /// `scrollToItem`: `id` (expression) matched with the items' identity,
+    /// `position` and `animated`. Lenient: a mistyped field is its default,
+    /// a value that is not an object is no `scrollToItem`.
+    struct ScrollToItem: Decodable, Sendable {
+        enum Position: String, Sendable { case center, start, end, visible }
+        let id: String?
+        /// A section's key instead of `id`: the section's header (its first
+        /// item without one) is put at `position`.
+        let section: String?
+        let position: Position
+        let animated: Bool
+        /// Points added to the resting place `position` gives, before it is
+        /// held within the list's range: a number or an expression (0.7.27).
+        let offset: String?
+        /// `false`: the resting place may lie past the list's range, as
+        /// `setContentOffset` allows (0.7.27). Default true.
+        let clamp: Bool
+
+        init(id: String?, section: String? = nil, position: Position = .center, animated: Bool = true, offset: String? = nil, clamp: Bool = true) {
+            self.id = id
+            self.section = section
+            self.position = position
+            self.animated = animated
+            self.offset = offset
+            self.clamp = clamp
+        }
+
+        private enum CodingKeys: String, CodingKey { case id, section, position, animated, offset, clamp }
+
+        init(from decoder: Decoder) throws {
+            guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
+                self.init(id: nil)
+                return
+            }
+            let id: String?
+            if let s = try? c.decode(String.self, forKey: .id) { id = s }
+            else if let i = try? c.decode(Int.self, forKey: .id) { id = String(i) }
+            else if let d = try? c.decode(Double.self, forKey: .id) { id = String(d) }
+            else { id = nil }
+            let position = (try? c.decode(String.self, forKey: .position)).flatMap(Position.init(rawValue:)) ?? .center
+            let section = try? c.decode(String.self, forKey: .section)
+            let offset: String?
+            if let d = try? c.decode(Double.self, forKey: .offset) { offset = String(d) }
+            else { offset = try? c.decode(String.self, forKey: .offset) }
+            self.init(id: section == nil ? id : nil, section: section, position: position,
+                      animated: (try? c.decode(Bool.self, forKey: .animated)) ?? true, offset: offset,
+                      clamp: (try? c.decode(Bool.self, forKey: .clamp)) ?? ((try? c.decode(String.self, forKey: .clamp)) != "false"))
+        }
     }
 
     // MARK: - Swipe Actions
@@ -97,7 +189,8 @@ extension DSL.Model.Component.Collection {
         // Spacing
         let itemSpacing: CGFloat?
         let lineSpacing: CGFloat?
-        let contentInsets: EdgeInsets?
+        /// Numbers or expressions per side (0.7.27): see `CCollectionView.resolve(_:)`.
+        var contentInsets: EdgeInsets?
 
         /// Section layouts only: a card behind the section's items (collections.md,
         /// "Section Backgrounds"). Since 0.7.26.
@@ -108,20 +201,36 @@ extension DSL.Model.Component.Collection {
         let lineAlignment: String?
 
         // Grid specific
-        let columns: Int?
+        /// A number, or (masonry, 0.7.27) an expression worked out on every layout pass.
+        let columnsValue: ColumnCount?
+        var columns: Int? { columnsValue?.count }
+
+        /// `masonry` (0.7.27): what the shortest column counts (collections.md, "Masonry").
+        let balance: Balance?
+        /// `masonry` (0.7.27): a lone item one column wide, or as wide as the list.
+        let singleItem: SingleItem?
+        /// `itemHeight: "tallest"` (0.7.27): where a shorter item sits in its section.
+        let itemAlignment: ItemAlignment?
         let minItemWidth: CGFloat?
         let rows: Int?
 
         // Item sizing
         /// Number, or `"fill"` (horizontal: the collection's frame minus insets).
-        let itemWidthValue: FillableLength?
-        let itemHeightValue: FillableLength?
+        var itemWidthValue: FillableLength?
+        var itemHeightValue: FillableLength?
+        /// Whether `contentInsets`, `itemWidth` or `itemHeight` holds an
+        /// expression, worked out on every layout pass (0.7.27).
+        var hasExpressions: Bool {
+            contentInsets?.expressions.isEmpty == false || itemWidthValue?.expression != nil || itemHeightValue?.expression != nil
+        }
         /// Fixed item width; nil for `"fill"` / unset.
         var itemWidth: CGFloat? { itemWidthValue?.points }
         var itemHeight: CGFloat? { itemHeightValue?.points }
         var itemWidthFill: Bool { itemWidthValue?.isFill == true }
         var itemWidthAuto: Bool { if case .auto = itemWidthValue { return true }; return false }
         var itemHeightFill: Bool { itemHeightValue?.isFill == true }
+        /// `itemHeight: "tallest"` (0.7.27): the section as tall as its tallest item.
+        var itemHeightTallest: Bool { if case .tallest = itemHeightValue { return true }; return false }
         let aspectRatio: CGFloat?
         let estimatedItemHeight: CGFloat?
         /// Estimated width for self-sizing horizontal cells. When set, cells determine their own width.
@@ -139,7 +248,9 @@ extension DSL.Model.Component.Collection {
         let currentPageVariable: String?  // Plain variable name (e.g. "currentPage") to update with current page index
 
         private enum CodingKeys: String, CodingKey {
-            case type, itemSpacing, lineSpacing, lineAlignment, contentInsets, background, columns, minItemWidth, rows
+            case type, itemSpacing, lineSpacing, lineAlignment, contentInsets, background, minItemWidth, rows
+            case columnsValue = "columns"
+            case balance, singleItem, itemAlignment
             case itemWidthValue = "itemWidth"
             case itemHeightValue = "itemHeight"
             case aspectRatio, estimatedItemHeight, estimatedItemWidth, separatorStyle, pagingEnabled
@@ -152,8 +263,13 @@ extension DSL.Model.Component.Collection {
             case fill
             /// `itemWidth: "auto"`: as wide as the content (self-sizing, hugging). Since 0.7.9.
             case auto
+            /// `itemHeight: "tallest"` on a horizontal list (0.7.27).
+            case tallest
+            /// `"{{…}}"`: a number worked out on every layout pass (0.7.27).
+            case expression(String)
 
             var points: CGFloat? { if case .points(let p) = self { return p }; return nil }
+            var expression: String? { if case .expression(let e) = self { return e }; return nil }
             var isFill: Bool { if case .fill = self { return true }; return false }
 
             init(from decoder: Decoder) throws {
@@ -162,6 +278,8 @@ extension DSL.Model.Component.Collection {
                 let s = try c.decode(String.self).trimmingCharacters(in: .whitespaces)
                 if s == "fill" { self = .fill; return }
                 if s == "auto" { self = .auto; return }
+                if s == "tallest" { self = .tallest; return }
+                if s.contains("{{") { self = .expression(s); return }
                 if let n = Double(s) { self = .points(CGFloat(n)); return }
                 throw DecodingError.dataCorruptedError(in: c, debugDescription: "Expected a number, \"fill\" or \"auto\", got \"\(s)\"")
             }
@@ -171,6 +289,37 @@ extension DSL.Model.Component.Collection {
             case vertical, horizontal, grid
             /// Items as wide as their content, wrapped into lines. Since 0.7.25.
             case flow
+            /// Columns, each item at its natural height in the shortest one. Since 0.7.27.
+            case masonry
+        }
+
+        /// A column count: a number, or an expression (`"{{wide ? 3 : 2}}"`).
+        enum ColumnCount: Decodable, Sendable {
+            case number(Int)
+            case expression(String)
+
+            var count: Int? { if case .number(let n) = self { return n }; return nil }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.singleValueContainer()
+                if let n = try? c.decode(Double.self) { self = .number(Int(n)); return }
+                self = .expression(try c.decode(String.self))
+            }
+        }
+
+        enum Balance: String, SafeEnumCodable, Sendable {
+            case height, items, unknown
+            static var unknownCase: Self { .unknown }
+        }
+
+        enum SingleItem: String, SafeEnumCodable, Sendable {
+            case column, fill, unknown
+            static var unknownCase: Self { .unknown }
+        }
+
+        enum ItemAlignment: String, SafeEnumCodable, Sendable {
+            case top, center, bottom, stretch, unknown
+            static var unknownCase: Self { .unknown }
         }
 
         enum SeparatorStyle: String, Decodable, Sendable {
@@ -211,10 +360,33 @@ extension DSL.Model.Component.Collection {
     }
 
     struct EdgeInsets: Decodable, Sendable {
-        let top: CGFloat?
-        let left: CGFloat?
-        let bottom: CGFloat?
-        let right: CGFloat?
+        var top: CGFloat?
+        var left: CGFloat?
+        var bottom: CGFloat?
+        var right: CGFloat?
+        /// Sides given as expressions (`"{{wide ? 24 : 16}}"`), by side name. Since 0.7.27.
+        var expressions: [String: String] = [:]
+
+        init(top: CGFloat?, left: CGFloat?, bottom: CGFloat?, right: CGFloat?) {
+            self.top = top; self.left = left; self.bottom = bottom; self.right = right
+        }
+
+        private enum CodingKeys: String, CodingKey { case top, left, bottom, right }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            var expressions: [String: String] = [:]
+            func side(_ key: CodingKeys) -> CGFloat? {
+                if let n = try? c.decodeIfPresent(Double.self, forKey: key) { return CGFloat(n) }
+                if let s = try? c.decodeIfPresent(String.self, forKey: key) {
+                    if s.contains("{{") { expressions[key.rawValue] = s; return nil }
+                    return Double(s).map { CGFloat($0) }
+                }
+                return nil
+            }
+            top = side(.top); left = side(.left); bottom = side(.bottom); right = side(.right)
+            self.expressions = expressions
+        }
 
         var nsDirectionalEdgeInsets: NSDirectionalEdgeInsets {
             NSDirectionalEdgeInsets(
@@ -267,6 +439,9 @@ struct CollectionContent: DSL.Model.Component.EntityContent, DSL.Model.StatefulC
 
     /// `properties.isHidden`.
     let hiddenFlag: String?
+    /// `interaction` (components.md): read for collections too since 0.7.27; before, a
+    /// collection ignored it (enabled, clipsToBounds, zIndex).
+    let interaction: DSL.Model.Interaction?
     let hiddenAnimation: DSL.Model.Animation?
 
     // Event triggers
@@ -294,6 +469,7 @@ struct CollectionContent: DSL.Model.Component.EntityContent, DSL.Model.StatefulC
     enum CodingKeys: String, CodingKey {
         case properties, style, layout, actions, analytics, defaultStateName, states, triggers, variables, navigationBar, onEvent
         case template, templates, emptyState, loadingState, errorState, defaultSectionHeader, sectionHeaders, children
+        case interaction
     }
 
     init(from decoder: Decoder) throws {
@@ -302,6 +478,7 @@ struct CollectionContent: DSL.Model.Component.EntityContent, DSL.Model.StatefulC
         properties = try c.decode(Properties.self, forKey: .properties)
         hiddenFlag = HiddenFlagDecoding.decode(from: c, propertiesKey: .properties)
         hiddenAnimation = HiddenFlagDecoding.decodeAnimation(from: c, propertiesKey: .properties)
+        interaction = try? c.decodeIfPresent(DSL.Model.Interaction.self, forKey: .interaction)
         style = try c.decodeIfPresent(Style.self, forKey: .style)
         layout = try c.decodeIfPresent(DSL.Model.Layout.self, forKey: .layout)
         // The collection layout (`type: vertical|horizontal|grid`, spacing, item

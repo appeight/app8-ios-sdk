@@ -62,7 +62,7 @@ extension DSL.Model {
             case key(Key), custom(String)
             
             enum Key: String, Codable {
-                case screen, view, button, image, icon, striplet, label, textField, textView, list, scrollView, tabBarScreen, collection, map, stackView, shape, tableView, activityIndicator, toggle, slider, pageControl, picker, shimmer, datePicker, video, native
+                case screen, view, button, image, icon, striplet, label, textField, textView, list, scrollView, tabBarScreen, collection, map, stackView, shape, tableView, activityIndicator, toggle, slider, pageControl, picker, shimmer, datePicker, video, native, webView, camera
             }
             
             func isOneOf(_ keys: Key...) -> Bool {
@@ -293,6 +293,8 @@ extension DSL.Model.Component {
                 self.base = try ConcreteEntity<ActivityIndicator.C>(from: decoder)
             case .key(.toggle):
                 self.base = try ConcreteEntity<Toggle.C>(from: decoder)
+            case .key(.webView):
+                self.base = try ConcreteEntity<WebView.C>(from: decoder)
             case .key(.slider):
                 self.base = try ConcreteEntity<Slider.C>(from: decoder)
             case .key(.pageControl):
@@ -303,6 +305,8 @@ extension DSL.Model.Component {
                 self.base = try ConcreteEntity<Shimmer.C>(from: decoder)
             case .key(.datePicker):
                 self.base = try ConcreteEntity<DatePicker.C>(from: decoder)
+            case .key(.camera):
+                self.base = try ConcreteEntity<Camera.C>(from: decoder)
             case .key(.native):
                 self.base = try ConcreteEntity<Native.C>(from: decoder)
             case .custom(let name):
@@ -378,6 +382,9 @@ extension DSL.Model.Component {
             if let entity = base as? ConcreteEntity<Slider.C> {
                 return entity.content
             }
+            if let entity = base as? ConcreteEntity<WebView.C> {
+                return entity.content
+            }
             if let entity = base as? ConcreteEntity<PageControl.C> {
                 return entity.content
             }
@@ -388,6 +395,9 @@ extension DSL.Model.Component {
                 return entity.content
             }
             if let entity = base as? ConcreteEntity<DatePicker.C> {
+                return entity.content
+            }
+            if let entity = base as? ConcreteEntity<Camera.C> {
                 return entity.content
             }
             if let entity = base as? ConcreteEntity<Native.C> {

@@ -1,3 +1,4 @@
+import Combine
 import UIKit
 
 final class App8Service: A8.DataSourceHolder {
@@ -20,10 +21,69 @@ final class App8Service: A8.DataSourceHolder {
         screenSize = window?.bounds.size ?? UIScreen.main.bounds.size
         screenInsets = window?.safeAreaInsets ?? .zero
         try? store.defineVariable(name: Self.screenVariable, definition: VariableDefinition(type: .object, initialValue: Self.screenValue(screenSize, screenInsets)))
+        try? store.defineVariable(name: Self.systemVariable, definition: VariableDefinition(type: .object, initialValue: ExpressionEvaluator.systemValues()))
+        followKeyboard()
         return store
     }()
 
-    /// `{{screen.width}}`, `{{screen.height}}` and `{{screen.safeArea.top}}`: the app's window, in points.
+    /// `{{system.region}}`, `{{system.keyboard.isVisible}}`, `{{system.keyboard.height}}`
+    /// (variables.md, System values). An app variable with the same name takes its place.
+    private static let systemVariable = "system"
+    @MainActor private var appOwnsSystemVariable = false
+
+    /// `flow.<id>.*` (flows.md). An app variable with the same name takes its place.
+    static let flowVariable = "flow"
+    @MainActor private(set) var appOwnsFlowVariable = false
+    /// `app.json` `flows`, by id.
+    @MainActor private(set) var flowDefinitions: [String: FlowDefinition] = [:]
+    @MainActor var flowRuns: [String: FlowRun] = [:]
+
+    /// The app's flows; their readable values start empty.
+    @MainActor func setFlows(_ json: JSONValue?) {
+        flowDefinitions = FlowDefinition.all(from: json, logger: context.logger)
+        guard !flowDefinitions.isEmpty, !appOwnsFlowVariable, !appVariableStore.hasVariable(name: Self.flowVariable) else { return }
+        let initial = flowDefinitions.keys.reduce(into: [String: Any]()) { $0[$1] = Self.emptyFlowValue }
+        try? appVariableStore.defineVariable(name: Self.flowVariable, definition: VariableDefinition(type: .object, initialValue: initial))
+    }
+    @MainActor private var keyboardHeight: Double = 0
+    @MainActor private var keyboardVisible = false
+    @MainActor private var keyboardCancellable: Any?
+
+    /// The keyboard's height above the safe area, written into `system` inside
+    /// an animation with the keyboard's own duration and curve: constraint
+    /// constants, styles and states that read it move with the keyboard.
+    @MainActor private func followKeyboard() {
+        keyboardCancellable = context.keyboardService.keyboardAnimationItem
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] item in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    // Live constants that read `system` are applied one turn after it is
+                    // written: the layout has followed the keyboard one turn after this.
+                    let context = self.context
+                    defer { DispatchQueue.main.async { context.keyboardSettled.send(item) } }
+                    guard !self.appOwnsSystemVariable else { return }
+                    let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first { $0.isKeyWindow }
+                    let safeBottom = window?.safeAreaInsets.bottom ?? self.screenInsets.bottom
+                    let height = item.height > 0 ? max(0, Double(item.height - safeBottom)) : 0
+                    let visible = item.height > 0
+                    guard abs(height - self.keyboardHeight) > 0.5 || visible != self.keyboardVisible else { return }
+                    self.keyboardHeight = height
+                    self.keyboardVisible = visible
+                    // Over the current value: `permissions` (SystemValues) stays.
+                    var value = (self.appVariableStore.getValue(name: Self.systemVariable) as? [String: Any]) ?? [:]
+                    value.merge(ExpressionEvaluator.systemValues(keyboardHeight: height)) { $1 }
+                    value["keyboard"] = ["isVisible": visible, "height": height]
+                    UIView.animate(withDuration: item.duration ?? 0.25, delay: 0, options: [item.curve ?? .curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
+                        try? self.appVariableStore.setValue(name: Self.systemVariable, value: value)
+                        window?.layoutIfNeeded()
+                    }
+                }
+            }
+    }
+
+    /// `{{screen.width}}`, `{{screen.height}}`, `{{screen.safeArea.top}}` and
+    /// `{{screen.sensorHousing.x}}`: the app's window, in points.
     /// An app variable with the same name takes its place.
     private static let screenVariable = "screen"
     @MainActor private var screenSize: CGSize = .zero
@@ -32,7 +92,8 @@ final class App8Service: A8.DataSourceHolder {
 
     private static func screenValue(_ size: CGSize, _ insets: UIEdgeInsets) -> [String: Any] {
         ["width": Double(size.width), "height": Double(size.height),
-         "safeArea": ["top": Double(insets.top), "bottom": Double(insets.bottom), "left": Double(insets.left), "right": Double(insets.right)]]
+         "safeArea": ["top": Double(insets.top), "bottom": Double(insets.bottom), "left": Double(insets.left), "right": Double(insets.right)],
+         "sensorHousing": SensorHousing.value(size: size, safeTop: insets.top)]
     }
 
     /// The window changed size (rotation, split view), or its safe area is known now.
@@ -57,13 +118,26 @@ final class App8Service: A8.DataSourceHolder {
 
     /// Defines `app.json` `variables` in the app scope. Ones already defined
     /// keep their value, so an app config reload doesn't wipe live state.
+    /// App variables' `onChange` subscriptions; they run on the screen on top.
+    @MainActor private var appChangeActions: [String: AnyCancellable] = [:]
+
     @MainActor func defineAppVariables(_ definitions: [String: VariableDefinition], appId: String? = nil) {
+        defer {
+            for (name, definition) in definitions where definition.onChange?.isEmpty == false && appChangeActions[name] == nil {
+                appChangeActions[name] = VariableChangeActions.observe([name: definition], in: appVariableStore) { [weak self] actions, scope in
+                    guard let screen = self?.context.router?.coordinator?.currentFlowViewController?.topScreenViewController else { return }
+                    for action in actions { screen.routeActionRunner?(action, scope) }
+                }.first
+            }
+        }
         screenNumberNames = ScreenNumbers.names(in: definitions)
         // Computed app variables after the variables they read: defined
         // first, a computed variable failed to evaluate and was dropped.
         for (name, definition) in VariableDefinitionOrder.sorted(definitions)
-        where !appVariableStore.hasVariable(name: name) || (name == Self.screenVariable && !appOwnsScreenVariable) {
+        where !appVariableStore.hasVariable(name: name) || (name == Self.screenVariable && !appOwnsScreenVariable) || (name == Self.systemVariable && !appOwnsSystemVariable) || (name == Self.flowVariable && !appOwnsFlowVariable) {
             if name == Self.screenVariable { appOwnsScreenVariable = true }
+            if name == Self.systemVariable { appOwnsSystemVariable = true }
+            if name == Self.flowVariable { appOwnsFlowVariable = true }
             do {
                 try appVariableStore.defineVariable(name: name, definition: definition.query == nil ? definition : definition.withResolvedValue(QueryValue.idle))
             } catch {
@@ -88,6 +162,9 @@ final class App8Service: A8.DataSourceHolder {
             guard let query = definition.query, appVariableStore.hasVariable(name: name), queries.find(name, from: appVariableStore) == nil else { continue }
             queries.start(name: name, definition: query, store: appVariableStore)
         }
+        if systemValues == nil, !appOwnsSystemVariable {
+            systemValues = SystemValues(store: appVariableStore) { [weak self] in (self?.dataSource as? A8.DataSource)?.ds as? App8PermissionSource }
+        }
         // `source` on app variables: load through the host data source now,
         // without holding up the first screen. A persisted value (restored
         // above) shows until the source arrives.
@@ -105,6 +182,9 @@ final class App8Service: A8.DataSourceHolder {
             }
         }
     }
+
+    /// `system` (variables.md, "System values"); nil while the app defines its own `system` variable.
+    @MainActor private(set) var systemValues: SystemValues?
 
     /// `screenId` handed to `getDatasource` for app-scope variables.
     static let appDatasourceScreenId = ""
@@ -286,7 +366,9 @@ extension App8Service: ComponentRenderer, ComponentService {
             }
         }
 
-        return renderScreenSync(component, screenId: screenId, params: resolvedParams.isEmpty ? nil : resolvedParams, fixedSafeAreaInsets: fixedSafeAreaInsets)
+        let rendered = renderScreenSync(component, screenId: screenId, params: resolvedParams.isEmpty ? nil : resolvedParams, fixedSafeAreaInsets: fixedSafeAreaInsets)
+        (rendered as? ScreenViewController)?.navigationParams = params ?? [:]
+        return rendered
     }
 
     @MainActor
@@ -322,7 +404,9 @@ extension App8Service: ComponentRenderer, ComponentService {
             for (name, value) in params {
                 do {
                     let varType = VariableType.inferType(from: value)
-                    let definition = VariableDefinition(type: varType, initialValue: value)
+                    var definition = VariableDefinition(type: varType, initialValue: value)
+                    // A param is a value, never parsed again (a `{{…}}` text from a link or a field).
+                    definition.initialValueIsLiteral = !name.hasPrefix("__datasource_")
                     try screenVariableStore.defineVariable(name: name, definition: definition)
                     context.logger.debug("Screen param '\(name)': type=\(varType)")
                 } catch {
@@ -398,6 +482,14 @@ extension App8Service: ComponentRenderer, ComponentService {
             context: context
         )
 
+        root.statusBarSetting = entity.content.statusBar
+        root.ownTransition = entity.content.transition?.screenOrNil?.inlineOrNil
+        if let expr = entity.content.swipeToDismiss {
+            // Followed while the sheet is open (an unsaved draft: "{{draft == saved}}").
+            root.swipeToDismiss = { [weak viewModel] in viewModel?.resolvePropertyToBool(expr) ?? true }
+            root.swipeToDismissChanges = viewModel.variablesChanged.map { _ in () }.eraseToAnyPublisher()
+        }
+        root.routeActionRunner = { [weak viewModel] action, scope in viewModel?.executeAction(action, context: scope) }
         // Trigger viewDidLoad, which sets up rootContainerView.
         _ = root.view
 
@@ -889,6 +981,28 @@ extension App8Service: ComponentRenderer, ComponentService {
             view.configure(viewModel: viewModel, superview: superview, animated: false)
             return .init(view: view, type: component.type, viewModel: viewModel)
 
+        case .webView:
+            let viewModel: CWebViewViewModel
+            if let reuse = reuseViewModel as? CWebViewViewModel {
+                viewModel = reuse
+            } else {
+                guard
+                    let entity: DSLComponent.WebView.Entity = component.asConcreteEntity(),
+                    let newVM = CWebViewViewModel(component: entity, service: self, componentPath: componentPath, parentVariableStore: parentVariableStore)
+                else {
+                    return errorResult()
+                }
+                viewModel = newVM
+                componentRegistry.register(id: componentPath, viewModel: viewModel)
+                viewModel.setComponentTypeKey(type.rawValue)
+            }
+            let view = CWebView()
+            view.accessibilityIdentifier = component.id
+            componentRegistry.viewRegistry.register(id: componentPath, view: view)
+            superview.addSubview(view)
+            view.configure(viewModel: viewModel, superview: superview, animated: false)
+            return .init(view: view, type: component.type, viewModel: viewModel)
+
         case .pageControl:
             let viewModel: CPageControlViewModel
             if let reuse = reuseViewModel as? CPageControlViewModel {
@@ -971,6 +1085,28 @@ extension App8Service: ComponentRenderer, ComponentService {
                 viewModel.setComponentTypeKey(type.rawValue)
             }
             let view = CShimmerView()
+            view.accessibilityIdentifier = component.id
+            componentRegistry.viewRegistry.register(id: componentPath, view: view)
+            superview.addSubview(view)
+            view.configure(viewModel: viewModel, superview: superview, animated: false)
+            return .init(view: view, type: component.type, viewModel: viewModel)
+
+        case .camera:
+            let viewModel: CCameraViewModel
+            if let reuse = reuseViewModel as? CCameraViewModel {
+                viewModel = reuse
+            } else {
+                guard
+                    let entity: DSLComponent.Camera.Entity = component.asConcreteEntity(),
+                    let newVM = CCameraViewModel(component: entity, service: self, componentPath: componentPath, parentVariableStore: parentVariableStore)
+                else {
+                    return errorResult()
+                }
+                viewModel = newVM
+                componentRegistry.register(id: componentPath, viewModel: viewModel)
+                viewModel.setComponentTypeKey(type.rawValue)
+            }
+            let view = CCameraView()
             view.accessibilityIdentifier = component.id
             componentRegistry.viewRegistry.register(id: componentPath, view: view)
             superview.addSubview(view)

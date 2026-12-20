@@ -47,6 +47,8 @@ extension DSL.Model.Component.Icon {
         let tintColor: DSL.Model.AnimatedValue<String>?
         /// Dynamic visibility — supports expressions like "{{!isChecked}}"
         let isHidden: String?
+        /// A shadow that follows the symbol or image's shape (styles.md, Text shadow). Since 0.7.27.
+        var shadow: DSL.Model.Style.GlyphShadow?
 
         init(type: `Type`, model: `Type`.Model, backgroundColor: DSL.Model.AnimatedValue<String>? = nil, tintColor: DSL.Model.AnimatedValue<String>? = nil, isHidden: String? = nil) {
             self.type = type
@@ -57,22 +59,29 @@ extension DSL.Model.Component.Icon {
         }
 
         enum CodingKeys: String, CodingKey {
-            case type, backgroundColor, tintColor, isHidden
+            case type, backgroundColor, tintColor, isHidden, shadow
         }
+
+        private enum NameKey: String, CodingKey { case name }
 
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            self.type = try container.decode(`Type`.self, forKey: .type)
+            // No `type` (or one this version does not know): a symbol when a `name` is given, as on web,
+            // else nothing drawn. The icon's view stays, so constraints that name it still hold;
+            // up to 0.7.26 the whole icon was dropped and a box hugging it could collapse to 0 wide.
+            let named = (try? decoder.container(keyedBy: NameKey.self).decodeIfPresent(String.self, forKey: .name)) != nil
+            self.type = (try? container.decodeIfPresent(`Type`.self, forKey: .type)) ?? (named ? .symbol : .none)
             self.backgroundColor = try container.decodeIfPresent(DSL.Model.AnimatedValue<String>.self, forKey: .backgroundColor)
             self.tintColor = try container.decodeIfPresent(DSL.Model.AnimatedValue<String>.self, forKey: .tintColor)
             self.isHidden = container.decodeFlagIfPresent(forKey: .isHidden)
+            self.shadow = (try? container.decodeIfPresent(DSL.Model.Style.GlyphShadow.self, forKey: .shadow)).flatMap { $0 }
             switch self.type {
             case .symbol:
-                self.model = .symbol(try Symbol(from: decoder))
+                self.model = (try? Symbol(from: decoder)).map { .symbol($0) } ?? .none
             case .asset:
-                self.model = .asset(try Asset(from: decoder))
+                self.model = (try? Asset(from: decoder)).map { .asset($0) } ?? .none
             case .remote:
-                self.model = .remote(try Remote(from: decoder))
+                self.model = (try? Remote(from: decoder)).map { .remote($0) } ?? .none
             default:
                 self.model = .none
             }

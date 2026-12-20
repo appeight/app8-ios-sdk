@@ -36,6 +36,17 @@ final class ArrayAndDateFunctionTests: XCTestCase {
         XCTAssertTrue(result[3] is NSNull)
     }
 
+    func testGroupRowsKeepsFirstAppearanceOrder() throws {
+        try store.defineVariable(name: "tasks", definition: VariableDefinition(type: .array, initialValue: [
+            ["day": "Mon", "title": "Plan"], ["day": "Tue", "title": "Call"], ["day": "Mon", "title": "Review"], ["title": "Loose"],
+        ]))
+        let groups = try XCTUnwrap(eval("{{groupRows(tasks, 'day')}}") as? [[String: Any]])
+        XCTAssertEqual(groups.map { $0["key"] as? String }, ["Mon", "Tue", nil])
+        XCTAssertTrue(groups[2]["key"] is NSNull, "elements without the field share the key null")
+        XCTAssertEqual(groups.map { ($0["items"] as? [[String: Any]])?.compactMap { $0["title"] as? String } ?? [] }, [["Plan", "Review"], ["Call"], ["Loose"]])
+        XCTAssertEqual((try eval("{{groupRows(name, 'day')}}") as? [Any])?.count, 0, "not an array: []")
+    }
+
     func testPrependAppendUniqueByRemove() throws {
         let ids: (Any?) -> [Int?] = { ($0 as? [Any])?.map { ($0 as? [String: Any])?["id"] as? Int } ?? [] }
         XCTAssertEqual(ids(try eval("{{prepend(recent, event.item)}}")), [3, 1, 2])

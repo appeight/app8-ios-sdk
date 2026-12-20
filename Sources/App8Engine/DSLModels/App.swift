@@ -27,6 +27,38 @@ extension DSL.Model {
         /// Drawn once behind every screen and kept still in transitions
         /// (navigation.md, "App background"). Since 0.7.26.
         let background: Background?
+        /// Web hosts whose http(s) links belong to the app (routes.md). Since 0.7.27.
+        let linkHosts: [String]?
+        /// Links into the app, first match wins (routes.md). Since 0.7.27.
+        let routes: SafeArray<Route>?
+        /// A component drawn above every screen, the tab bar and modals
+        /// (navigation.md, "App overlay"). Since 0.7.27.
+        let overlay: Overlay?
+        /// Flows of ordered steps by id (flows.md), read when a `flow` action runs. Since 0.7.27.
+        let flows: JSONValue?
+
+        /// `overlay`: the id of a component in `components/` (or `{ "component": id }`).
+        struct Overlay: Decodable {
+            let component: String?
+            /// `top` (default): above modals too. `belowModals`: under popups,
+            /// sheets and their dimming, above every screen and the tab bar.
+            var level: Level = .top
+
+            enum Level: String, Decodable { case top, belowModals }
+
+            private enum CodingKeys: String, CodingKey { case component, level }
+
+            /// Lenient: anything else is no overlay; an unknown level is `top`.
+            init(from decoder: any Decoder) throws {
+                if let id = try? decoder.singleValueContainer().decode(String.self) {
+                    component = id.isEmpty ? nil : id
+                } else {
+                    let c = try? decoder.container(keyedBy: CodingKeys.self)
+                    component = (try? c?.decodeIfPresent(String.self, forKey: .component)) ?? nil
+                    level = ((try? c?.decodeIfPresent(Level.self, forKey: .level)) ?? nil) ?? .top
+                }
+            }
+        }
 
         /// `{ "style": { "material": … } }`, the shape of a section layout's `background` without `padding`.
         struct Background: Decodable {

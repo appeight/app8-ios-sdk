@@ -35,16 +35,23 @@ class BaseViewController: UIViewController, BaseViewControllerProtocol {
         fatalError("BaseViewController does not support init(coder:)")
     }
 
+    /// Whether a tap anywhere closes the keyboard (a screen's
+    /// `dismissKeyboardOnTap`, default true).
+    var endsEditingOnTap: Bool { true }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         // Dismisses the keyboard on any tap without consuming it: cancelling
         // touches would swallow every cell selection (`onItemTap`) underneath.
         tapGR.cancelsTouchesInView = false
+        // A tap that opens a menu leaves the keyboard up (MenuPresence).
+        tapGR.delegate = KeyboardTapFilter.shared
         view.addGestureRecognizer(tapGR)
         tapGR.publisher(for: \.state)
             .filter { $0 == .ended }
             .sink { [weak self] _ in
-                self?.view.endEditing(true)
+                guard let self, self.endsEditingOnTap else { return }
+                self.view.endEditing(true)
             }
             .store(in: &cancellables)
         updateTheme()

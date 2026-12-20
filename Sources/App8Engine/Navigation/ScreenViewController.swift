@@ -7,6 +7,16 @@ final class ScreenViewController: BaseViewController {
 
     let screenId: String?
     var screenTitle: String? { navigationBarConfig?.title }
+    /// The params the screen was opened with (navigation or a route): a route
+    /// does not open the same screen with the same params twice (routes.md).
+    var navigationParams: [String: Any] = [:]
+    /// Runs a route's actions on this screen's root, in the given scope.
+    var routeActionRunner: ((DSL.Model.Action, VariableContext) -> Void)?
+
+    /// True when this screen is `screenId` opened with `params`.
+    func shows(screenId id: String, params: [String: Any]) -> Bool {
+        screenId == id && NSDictionary(dictionary: navigationParams).isEqual(to: params)
+    }
 
     private let navigationBarConfig: DSL.Model.NavigationBar?
     private let dismissKeyboardOnTap: Bool
@@ -15,6 +25,28 @@ final class ScreenViewController: BaseViewController {
     /// this screen is on top. Read by `App8NavTransitionCoordinator` in `didShow`.
     /// `false` makes the screen non-dismissable by swipe (DSL `swipeBackEnabled: false`).
     let allowsSwipeBack: Bool
+    /// The screen's own `transition` (navigation.md): used when the action that pushes it names none.
+    var ownTransition: DSL.Model.ScreenTransition.Inline?
+
+    /// DSL `swipeToDismiss` (screen.md, 0.7.27): whether a sheet showing this
+    /// screen in front may be swiped away. Nil: yes.
+    var swipeToDismiss: (() -> Bool)?
+    /// When `swipeToDismiss` may have changed (the screen's variables).
+    var swipeToDismissChanges: AnyPublisher<Void, Never>? {
+        didSet {
+            swipeToDismissCancellable = swipeToDismissChanges?.receive(on: DispatchQueue.main).sink { [weak self] in self?.applySwipeToDismiss() }
+        }
+    }
+    private var swipeToDismissCancellable: AnyCancellable?
+
+    /// The front screen's value counts: it sets `isModalInPresentation` on what
+    /// was presented, and the sized-sheet and custom-transition gestures and the
+    /// dimming tap read it there (`ModalDismissBlock`).
+    func applySwipeToDismiss() {
+        var up = parent
+        while let x = up, !(x is ModalViewController) { up = x.parent }
+        (up as? ModalViewController)?.updateSwipeToDismiss()
+    }
     /// DSL `userInterfaceStyle`: this screen's own light/dark, over the app's.
     /// `nil` follows the app (`App8Appearance`, then the app default, then the system).
     let screenUserInterfaceStyle: UIUserInterfaceStyle?
@@ -79,12 +111,26 @@ final class ScreenViewController: BaseViewController {
     /// content colour; the engine's containers forward to the top screen
     /// (`childForStatusBarStyle`).
     override var preferredStatusBarStyle: UIStatusBarStyle {
+        switch statusBarSetting {
+        case "light": return .lightContent
+        case "dark": return .darkContent
+        default: break
+        }
         switch screenUserInterfaceStyle {
         case .dark: return .lightContent
         case .light: return .darkContent
         default: return super.preferredStatusBarStyle
         }
     }
+
+    /// `statusBar` (components/screen.md, 0.7.27): "light" and "dark" pick the
+    /// content colour, "hidden" hides the bar; it changes along the transition
+    /// (`applyInterfaceStyleToChrome`), faded.
+    var statusBarSetting: String?
+
+    override var prefersStatusBarHidden: Bool { statusBarSetting == "hidden" }
+
+    override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation { .fade }
 
     override func baseAdditionalBottomInset() -> CGFloat {
         (additionalSafeAreaInsetsConfig?.bottom ?? 0) + (bottomBar?.safeAreaContribution ?? 0) + tabStripeInset
@@ -102,6 +148,31 @@ final class ScreenViewController: BaseViewController {
     }
 
     override func systemBarBottomInset() -> CGFloat { tabStripeInset }
+
+    /// This screen's own `hidesTabBar` (components/screen.md). UIKit hides the
+    /// bar while any screen in the stack asks for it, so a screen without it
+    /// pushed after one with it kept the bar hidden: the value is reported only
+    /// while this screen is the top one (0.7.27), so each screen's own value counts.
+    private(set) var ownHidesTabBar = false
+
+    override var hidesBottomBarWhenPushed: Bool {
+        get {
+            guard ownHidesTabBar else { return false }
+            guard let nav = navigationController else { return true }
+            return nav.topViewController === self
+        }
+        set { ownHidesTabBar = newValue }
+    }
+
+    /// The part of a sheet the keyboard covers (`keepContentAboveKeyboardInSheet`),
+    /// applied as a delta like `tabStripeInset`.
+    /// The height above the bottom safe area while the keyboard is down, in a sheet.
+    var sheetRestingContentHeight: CGFloat?
+    var sheetKeyboardInset: CGFloat = 0 {
+        didSet {
+            additionalSafeAreaInsets.bottom = max(0, additionalSafeAreaInsets.bottom + sheetKeyboardInset - oldValue)
+        }
+    }
 
     // MARK: - Init
 
@@ -192,6 +263,7 @@ final class ScreenViewController: BaseViewController {
         applyInterfaceStyleToChrome()
         pulseClock()
         NativeVisibility.evaluateNow() // a presented screen covers the one below now
+        applySwipeToDismiss()
     }
 
     /// `now()` / `today()` re-evaluate when the screen appears.
@@ -203,6 +275,8 @@ final class ScreenViewController: BaseViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        // Again once presented: a sheet's first screen may appear before it is presented.
+        applySwipeToDismiss()
         isOnScreen = !rendersOffscreen
         NativeVisibility.evaluateNow()
         autoFocusSearchIfNeeded()
@@ -289,6 +363,10 @@ final class ScreenViewController: BaseViewController {
         )
         streamingSession?.start()
     }
+
+    /// `dismissKeyboardOnTap: false` keeps the keyboard on a tap outside the
+    /// fields. The base controller's own tap ended editing whatever it said.
+    override var endsEditingOnTap: Bool { dismissKeyboardOnTap }
 
     private func configureKeyboardDismissal() {
         if dismissKeyboardOnTap {
@@ -657,6 +735,7 @@ final class ScreenViewController: BaseViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        keepContentAboveKeyboardInSheet()
         if let window = view.window { titleViewService?.windowDidResize(to: window.bounds.size, safeArea: window.safeAreaInsets) }
         measureSearchMarginIfNeeded()
         updateSearchWidth()
@@ -664,6 +743,10 @@ final class ScreenViewController: BaseViewController {
         attachLargeTitleScrollViewIfNeeded()
         bottomBar?.layoutPass(content: rootContainerView)
         (tabBarController as? TabBarScreenViewController)?.tabScreenDidLayout(self)
+        // A popup sized by its content follows it (transitions.md, "Height from the content").
+        (navigationController?.parent as? ModalViewController)?.transitionManager?.presentationController?.contentMayHaveChanged()
+        // A native sheet with a "content" detent follows it too.
+        (navigationController?.parent as? ModalViewController)?.contentDetent?.contentMayHaveChanged()
     }
 
     /// The large title collapses as the screen's main scroll view scrolls.
@@ -1027,5 +1110,49 @@ extension ScreenViewController: UISearchResultsUpdating, UISearchBarDelegate, UI
 
     private func runSearchCancel() {
         navigationBarConfig?.search?.onCancel?.forEach { actionHandler?($0) }
+    }
+}
+
+extension UIViewController {
+    /// The screen's own `hidesTabBar`, whether or not it is the top one.
+    var app8OwnHidesBottomBar: Bool {
+        (self as? ScreenViewController)?.ownHidesTabBar ?? hidesBottomBarWhenPushed
+    }
+}
+
+// MARK: - Keyboard in a sheet
+
+extension ScreenViewController {
+
+    /// A sheet resting below its largest detent grows by the keyboard's height
+    /// when the keyboard opens (UIKit raises its top and keeps its bottom
+    /// behind the keyboard), without a safe area for it: the screen's content
+    /// would stretch under the keyboard. The part the keyboard covers becomes
+    /// a bottom inset, so the content keeps the height it had.
+    func keepContentAboveKeyboardInSheet() {
+        var root: UIViewController = self
+        while let parent = root.parent { root = parent }
+        guard let window = view.window,
+              root.presentingViewController != nil,
+              let sheet = root.presentationController as? UISheetPresentationController,
+              root.modalPresentationStyle == .pageSheet || root.modalPresentationStyle == .formSheet,
+              traitCollection.horizontalSizeClass == .compact else { return }
+        let selected = sheet.selectedDetentIdentifier ?? sheet.detents.first?.identifier
+        let keyboard = context.keyboardService.plainAnimationItem
+        var inset: CGFloat = 0
+        if selected != .large, keyboard.height > 0, !keyboard.frame.isEmpty {
+            let bottom = view.convert(view.bounds, to: window).maxY
+            let covered = bottom - window.convert(keyboard.frame, from: nil).minY
+            let base = view.safeAreaInsets.bottom - sheetKeyboardInset
+            inset = max(0, covered - base)
+            // The content keeps the height it had with the keyboard down: UIKit
+            // can grow the sheet by more than the keyboard covers.
+            if let resting = sheetRestingContentHeight {
+                inset = max(inset, view.bounds.height - base - resting)
+            }
+        } else if keyboard.height <= 0, sheetKeyboardInset == 0, selected != .large {
+            sheetRestingContentHeight = view.bounds.height - view.safeAreaInsets.bottom
+        }
+        if abs(sheetKeyboardInset - inset) > 0.5 { sheetKeyboardInset = inset }
     }
 }

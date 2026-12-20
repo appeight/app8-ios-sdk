@@ -26,6 +26,9 @@ public struct VariableDefinition: Codable, Sendable {
     public let type: VariableType
     public let initialValue: AnyCodableValue?
     public let computed: String?
+    /// The initial value is data (a navigation or route param), never an
+    /// expression, even when it contains `{{` (routes.md, What a link may do).
+    var initialValueIsLiteral = false
     /// External datasource reference (e.g., "datasources/listings")
     public let source: String?
     /// When true, the engine subscribes to streamDatasource() for live updates
@@ -40,8 +43,12 @@ public struct VariableDefinition: Codable, Sendable {
     public let persist: Bool?
     /// The variable holds the live result of an operation (operations.md).
     public let query: VariableQuery?
+    /// Actions run when the value changes, not for the initial value, with
+    /// `oldValue` and `value` in scope (variables.md, "On change", 0.7.27).
+    var onChange: [DSL.Model.Action]?
 
     enum CodingKeys: String, CodingKey {
+        case onChange
         case type
         case initialValue
         case computed
@@ -76,6 +83,7 @@ public struct VariableDefinition: Codable, Sendable {
         preview = try container.decodeIfPresent(VariablePreview.self, forKey: .preview)
         persist = try container.decodeIfPresent(Bool.self, forKey: .persist)
         query = try container.decodeIfPresent(VariableQuery.self, forKey: .query)
+        onChange = (try? container.decodeIfPresent(DSL.Model.ActionList.self, forKey: .onChange))??.actions
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -108,7 +116,9 @@ public struct VariableDefinition: Codable, Sendable {
 
     /// Create a copy with resolved initialValue (used after datasource loading)
     public func withResolvedValue(_ value: Any) -> VariableDefinition {
-        VariableDefinition(type: type, initialValue: value, computed: computed, source: nil, streaming: streaming, schema: schema, preview: preview, persist: persist, query: query)
+        var copy = VariableDefinition(type: type, initialValue: value, computed: computed, source: nil, streaming: streaming, schema: schema, preview: preview, persist: persist, query: query)
+        copy.onChange = onChange
+        return copy
     }
 }
 

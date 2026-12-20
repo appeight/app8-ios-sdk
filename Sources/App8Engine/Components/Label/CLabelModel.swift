@@ -58,6 +58,27 @@ extension DSL.Model.Component {
                 let weight: DSL.Model.Style.Font.Weight?
                 /// Space between the symbol and a character it touches, in em.
                 let spacing: Double?
+                /// Pair kerning in the span's range (styles.md, Kerning). Since 0.7.27.
+                var kerning: DSL.Model.Style.TextModel.Kerning? = nil
+                /// Range spans: the weight and style of the text in the range (0.7.27).
+                var fontWeight: DSL.Model.Style.Font.Weight? = nil
+                var fontStyle: FontStyle? = nil
+                /// A symbol's vertical placement (label.md, Inline symbols). Since 0.7.27.
+                var align: SymbolAlign? = nil
+
+                enum SymbolAlign: String, SafeEnumCodable, Sendable {
+                    /// Centred on the cap height in a frame of the image's size (default).
+                    case capHeight
+                    /// UIKit's own: the attachment's bounds left unset, so the
+                    /// image's size, baseline and alignment insets place it.
+                    case baseline
+                    static var unknownCase: Self { .capHeight }
+                }
+
+                enum FontStyle: String, SafeEnumCodable, Sendable {
+                    case normal, italic
+                    static var unknownCase: Self { .normal }
+                }
 
                 init(from: Int? = nil, to: Int? = nil, fontFamily: String? = nil, color: String? = nil,
                      symbol: String? = nil, at: Int? = nil, scale: Double? = nil, weight: DSL.Model.Style.Font.Weight? = nil, spacing: Double? = nil) {
@@ -73,7 +94,7 @@ extension DSL.Model.Component {
                 }
 
                 private enum CodingKeys: String, CodingKey {
-                    case from, to, fontFamily, color, symbol, at, scale, weight, spacing
+                    case from, to, fontFamily, color, symbol, at, scale, weight, spacing, kerning, fontWeight, fontStyle, align
                 }
 
                 init(from decoder: Decoder) throws {
@@ -93,6 +114,10 @@ extension DSL.Model.Component {
                     scale = try c.decodeIfPresent(Double.self, forKey: .scale)
                     weight = try? c.decodeIfPresent(DSL.Model.Style.Font.Weight.self, forKey: .weight)
                     spacing = try c.decodeIfPresent(Double.self, forKey: .spacing)
+                    kerning = (try? c.decodeIfPresent(DSL.Model.Style.TextModel.Kerning.self, forKey: .kerning)) ?? nil
+                    fontWeight = (try? c.decodeIfPresent(DSL.Model.Style.Font.Weight.self, forKey: .fontWeight)) ?? nil
+                    fontStyle = (try? c.decodeIfPresent(FontStyle.self, forKey: .fontStyle)) ?? nil
+                    align = (try? c.decodeIfPresent(SymbolAlign.self, forKey: .align)) ?? nil
                 }
 
                 var isSymbol: Bool { symbol != nil }

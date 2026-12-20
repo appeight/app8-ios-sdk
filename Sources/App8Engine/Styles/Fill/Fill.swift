@@ -7,10 +7,23 @@ extension DSL.Model.Style {
         
         @Wrapped var solid: Color.Themed?
         @Wrapped var gradient: Gradient?
+        /// A picture (styles.md, Image Fill). Since 0.7.27.
+        var image: ImageFill?
         
         private init() {
             _solid = .none
             _gradient = .none
+            image = nil
+        }
+
+        private enum CodingKeys: String, CodingKey { case solid, gradient, image }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            _solid = try c.decodeIfPresent(Wrapped<Color.Themed>.self, forKey: .solid) ?? .none
+            _gradient = try c.decodeIfPresent(Wrapped<Gradient>.self, forKey: .gradient) ?? .none
+            // A mistyped image is ignored (index.md, Unknown and mistyped values).
+            image = (try? c.decodeIfPresent(ImageFill.self, forKey: .image)) ?? nil
         }
         
         static var none: Fill {
@@ -60,6 +73,12 @@ extension DSL.Model.Style.Fill {
                     gradientLayer.apply(cornerStyle: cornerStyle)
                 }
                 return gradientLayer
+            } else if let image = style.image {
+                let imageLayer = ImageFillLayer(fill: image)
+                if let cornerStyle {
+                    imageLayer.apply(cornerStyle: cornerStyle)
+                }
+                return imageLayer
             }
             return nil
         }

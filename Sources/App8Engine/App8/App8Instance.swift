@@ -29,6 +29,15 @@ public extension App8 {
 
         func stopApp()
 
+        /// Opens a link through the app's `routes` (routes.md): an http(s) URL
+        /// of its `linkHosts`, a custom-scheme URL the host hands over (its
+        /// host is the first path segment), or a bare path (`/items/42`).
+        /// Returns true when a route matched, also when the link waits for
+        /// the app to start or for a route's condition. An unknown link
+        /// changes nothing and returns false. Since 0.7.27.
+        @discardableResult
+        func open(link: URL) -> Bool
+
         /// Publishes the currently visible screen context within the navigation hierarchy
         var screenContext: AnyPublisher<App8.ScreenContext, Never> { get }
 
@@ -162,4 +171,10 @@ public extension App8 {
         func renderScreen(screenId: String, options: ScreenRenderOptions,
                           fixedSafeAreaInsets: UIEdgeInsets) async throws -> UIViewController
     }
+}
+
+public extension App8.Instance {
+    /// Hosts and test doubles that do not route links.
+    @discardableResult
+    func open(link: URL) -> Bool { false }
 }
