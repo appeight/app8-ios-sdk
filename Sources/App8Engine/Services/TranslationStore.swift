@@ -74,6 +74,16 @@ public final class TranslationStore {
         Locale(identifier: activeLocale)
     }
 
+    /// A text that is only a translation key as a template (`{{i18n('key')}}`,
+    /// what a `$i18n` chrome field decodes to, see `DSLText`): its translation,
+    /// or the key on a miss. Nil for any other text.
+    public func resolveKeyTemplate(_ raw: String) -> String? {
+        guard raw.hasPrefix("{{i18n('"), raw.hasSuffix("')}}") else { return nil }
+        let key = String(raw.dropFirst(8).dropLast(4))
+        guard !key.contains("'") else { return nil }
+        return lookup(key: key) ?? key
+    }
+
     /// Resolution order: active → language-only → sibling region → bundle →
     /// defaultLocale. Bundle runs BEFORE defaultLocale so a host-shipped
     /// German `.xcstrings` wins over the server's English defaultLocale rows

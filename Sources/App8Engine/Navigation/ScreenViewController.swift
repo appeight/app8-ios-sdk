@@ -420,9 +420,10 @@ final class ScreenViewController: BaseViewController {
             }
         } else if let rawTitle = config.title {
             if let store = titleViewVariableStore, rawTitle.contains("{{") {
-                let resolve: () -> String = { [weak store] in
+                let translations = context.translationStore
+                let resolve: () -> String = { [weak store, weak translations] in
                     guard let store else { return rawTitle }
-                    return (try? PropertyResolver().resolveToString(rawTitle, context: VariableContext(store: store))) ?? rawTitle
+                    return (try? PropertyResolver(translationStore: translations).resolveToString(rawTitle, context: VariableContext(store: store))) ?? rawTitle
                 }
                 title = resolve()
                 // The title is an expression like any text: it follows its variables.
@@ -441,7 +442,7 @@ final class ScreenViewController: BaseViewController {
                         }
                     }
             } else {
-                title = rawTitle
+                title = resolveString(rawTitle)
             }
             // A titleView would replace the large title; large titles keep the label color.
             if !usesLargeTitle, let color = resolveColor(config.titleColor) {
@@ -459,12 +460,12 @@ final class ScreenViewController: BaseViewController {
             navigationItem.hidesBackButton = true
             var cfg = UIButton.Configuration.plain()
             cfg.image = UIImage(systemName: "chevron.left")
-            cfg.title = backLabel
+            cfg.title = resolveString(backLabel)
             cfg.imagePadding = 4
             let btn = UIButton(configuration: cfg)
             btn.addTarget(self, action: #selector(customBackTapped), for: .touchUpInside)
             customBackItem = UIBarButtonItem(customView: btn)
-            customBackLabel = backLabel
+            customBackLabel = resolveString(backLabel)
             updateCustomBackItem()
         }
 
@@ -818,8 +819,9 @@ final class ScreenViewController: BaseViewController {
     }
 
     private func resolveString(_ raw: String) -> String {
-        guard raw.contains("{{"), let store = titleViewVariableStore else { return raw }
-        return (try? PropertyResolver().resolveToString(raw, context: VariableContext(store: store))) ?? raw
+        guard raw.contains("{{") else { return raw }
+        guard let store = titleViewVariableStore else { return context.translationStore.resolveKeyTemplate(raw) ?? raw }
+        return (try? PropertyResolver(translationStore: context.translationStore).resolveToString(raw, context: VariableContext(store: store))) ?? raw
     }
 
     /// A bar color field (hex or color expression) resolved in the screen's

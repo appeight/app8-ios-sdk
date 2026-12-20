@@ -135,7 +135,7 @@ extension DSL.Model {
         /// Unique identifier for this tab
         let id: String
         /// Tab label shown below icon
-        let label: String
+        @DSLText var label: String
         /// SF Symbol name for tab icon
         let icon: String
         /// Screen ID to render in this tab
@@ -323,7 +323,7 @@ extension DSL.Model {
     /// Navigation bar configuration for screens
     struct NavigationBar: Decodable, Sendable {
         /// Title displayed in the navigation bar (ignored when titleView is set)
-        let title: String?
+        @DSLTextOptional var title: String?
         /// Show `title` as an iOS large title (`prefersLargeTitles`) that
         /// collapses into the inline title as the content scrolls. Android
         /// ignores it (its variant is `topAppBar`).
@@ -333,7 +333,7 @@ extension DSL.Model {
         /// Alignment for titleView: "left" places it as leftBarButtonItem, "center" (default) uses titleView
         let titleAlignment: String?
         /// Custom back button label (replaces default "Back")
-        let backLabel: String?
+        @DSLTextOptional var backLabel: String?
         /// Left bar button action (e.g., Cancel, Close)
         let leftAction: BarAction?
         /// Right bar button action (e.g., Save, Done) — kept for backward compatibility
@@ -367,7 +367,7 @@ extension DSL.Model {
     /// button that appears while the field is focused.
     struct SearchBar: Decodable, Sendable {
         /// Placeholder text (supports `{{i18n(...)}}` / variables).
-        let placeholder: String?
+        @DSLTextOptional var placeholder: String?
         /// Screen variable kept in sync with the field text.
         let bindVariable: String?
         /// Where the field sits: `automatic`, `stacked` (below the title),
@@ -419,7 +419,7 @@ extension DSL.Model {
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            placeholder = try c.decodeIfPresent(String.self, forKey: .placeholder)
+            placeholder = try c.decode(DSLTextOptional.self, forKey: .placeholder).wrappedValue
             bindVariable = try c.decodeIfPresent(String.self, forKey: .bindVariable)
             placement = try c.decodeIfPresent(Placement.self, forKey: .placement)
             hidesWhenScrolling = try c.decodeIfPresent(Bool.self, forKey: .hidesWhenScrolling)
@@ -436,7 +436,7 @@ extension DSL.Model {
     /// Action for navigation bar buttons
     struct BarAction: Decodable, Sendable {
         /// Button label text (expression allowed, follows its variables)
-        let label: String?
+        @DSLTextOptional var label: String?
         /// SF Symbol icon name (expression allowed, follows its variables)
         let icon: String?
         /// The first action to execute when tapped
@@ -452,7 +452,7 @@ extension DSL.Model {
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            label = try c.decodeIfPresent(String.self, forKey: .label)
+            label = try c.decode(DSLTextOptional.self, forKey: .label).wrappedValue
             icon = try c.decodeIfPresent(String.self, forKey: .icon)
             style = try c.decodeIfPresent(String.self, forKey: .style)
             color = try c.decodeIfPresent(String.self, forKey: .color)
