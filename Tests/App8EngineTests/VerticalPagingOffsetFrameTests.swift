@@ -63,7 +63,7 @@ final class VerticalPagingOffsetFrameTests: XCTestCase {
         let pager: UICollectionView
     }
 
-    private func host(top: String, bottom: String, safeArea: UIEdgeInsets, lateSafeArea: Bool = false) throws -> Host {
+    private func host(top: String, bottom: String, safeArea: UIEdgeInsets, lateSafeArea: Bool = false, template: (String) -> String = { $0 }) throws -> Host {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         let vc = UIViewController()
         if !lateSafeArea { vc.additionalSafeAreaInsets = safeArea }
@@ -73,7 +73,7 @@ final class VerticalPagingOffsetFrameTests: XCTestCase {
         harness.superview.frame = vc.view.bounds
         harness.superview.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         vc.view.addSubview(harness.superview)
-        try harness.render(screenJSON(top: top, bottom: bottom))
+        try harness.render(template(screenJSON(top: top, bottom: bottom)))
         settle(vc)
         if lateSafeArea {
             // The safe area arrives after the first layout, as on a screen
@@ -264,5 +264,60 @@ final class VerticalPagingOffsetFrameTests: XCTestCase {
         pager.delegate?.scrollViewDidEndDecelerating?(pager)
         settle(host.controller)
         XCTAssertEqual(try offset(of: 6, in: host), 0, accuracy: 0.5)
+    }
+
+    // MARK: - Safe area inside a page
+
+    /// A page of a pager that runs under the bars has the screen's safe area
+    /// (tab bar included), so a `safeArea` pin in the template clears them.
+    /// It holds still while the page is on its way in or out.
+    func testPageContentClearsTheBarsAndHoldsStillWhileSwiping() throws {
+        let host = try host(top: #"{ "type": "top", "target": "superview" }"#,
+                            bottom: #"{ "type": "bottom", "target": "superview" }"#,
+                            safeArea: UIEdgeInsets(top: 50, left: 0, bottom: 83, right: 0),
+                            template: { $0.replacingOccurrences(of: #"{ "type": "centerY", "target": "superview" }"#,
+                                                                with: #"{ "type": "bottom", "target": "safeArea", "constant": -20 }"#) })
+        let cv = host.pager
+        let bottom = cv.bounds.height - host.controller.view.safeAreaInsets.bottom - 20
+        func labelBottoms() -> [Int: CGFloat] {
+            var out: [Int: CGFloat] = [:]
+            for cell in cv.visibleCells {
+                guard let path = cv.indexPath(for: cell), let label = labels(in: cell).first else { continue }
+                out[path.item] = label.convert(label.bounds, to: cell).maxY
+            }
+            return out
+        }
+        for offset in [0, 0.1, 0.5, 0.9, 1] as [CGFloat] {
+            cv.setContentOffset(CGPoint(x: 0, y: offset * cv.bounds.height), animated: false)
+            settle(host.controller)
+            let found = labelBottoms()
+            XCTAssertFalse(found.isEmpty)
+            for (page, y) in found {
+                XCTAssertEqual(y, bottom, accuracy: 0.5, "page \(page) at offset \(offset)")
+            }
+        }
+    }
+
+    /// Bars that come or go later move the content of the page on screen.
+    func testPageContentFollowsBarsThatChange() throws {
+        let host = try host(top: #"{ "type": "top", "target": "superview" }"#,
+                            bottom: #"{ "type": "bottom", "target": "superview" }"#,
+                            safeArea: UIEdgeInsets(top: 50, left: 0, bottom: 83, right: 0),
+                            lateSafeArea: true,
+                            template: { $0.replacingOccurrences(of: #"{ "type": "centerY", "target": "superview" }"#,
+                                                                with: #"{ "type": "bottom", "target": "safeArea", "constant": -20 }"#) })
+        for bar in [83, 120, 0] as [CGFloat] {
+            host.controller.additionalSafeAreaInsets.bottom = bar
+            settle(host.controller)
+            let cell = try XCTUnwrap(host.pager.visibleCells.first)
+            let label = try XCTUnwrap(labels(in: cell).first)
+            XCTAssertEqual(label.convert(label.bounds, to: cell).maxY,
+                           cell.bounds.height - host.controller.view.safeAreaInsets.bottom - 20, accuracy: 0.5, "bar \(bar)")
+        }
+    }
+
+    private func labels(in view: UIView) -> [UILabel] {
+        if let label = view as? UILabel { return [label] }
+        return view.subviews.flatMap { labels(in: $0) }
     }
 }
