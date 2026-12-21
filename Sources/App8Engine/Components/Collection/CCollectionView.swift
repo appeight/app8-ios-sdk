@@ -25,6 +25,7 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
             self?.frameHeightDidChange(from: previous, to: height)
         }
         cv.onSizeChange = { [weak self] in self?.applyPendingPlacements() }
+        cv.onSafeAreaChange = { [weak self] in self?.updatePageInsets() }
         madeCollectionView = cv
         return cv
     }()
@@ -799,6 +800,23 @@ final class CCollectionView: App8BaseView<CollectionContent>, CViewProtocol {
     /// Pages or `itemHeight: "fill"` items: the page is the collection's frame.
     private var isVerticalFullFrame: Bool {
         isPlainVertical && (usesVerticalPaging || resolvedLayout?.itemHeightFill == true)
+    }
+
+    /// The safe area of one full-screen page (`itemHeight: "fill"`) at rest:
+    /// what the collection reaches under, less its own content insets. Nil
+    /// for every other list, whose cells keep UIKit's.
+    private var pageInsets: UIEdgeInsets? {
+        guard isVerticalFullFrame, let config = resolvedLayout, config.itemHeightFill,
+              viewModel?.component.properties.inverted != true else { return nil }
+        let safe = collectionView.safeAreaInsets
+        return UIEdgeInsets(top: max(0, safe.top - (config.contentInsets?.top ?? 0)), left: safe.left,
+                            bottom: max(0, safe.bottom - (config.contentInsets?.bottom ?? 0)), right: safe.right)
+    }
+
+    /// The bars over the collection changed: its pages follow.
+    private func updatePageInsets() {
+        guard let insets = pageInsets else { return }
+        for case let cell as CCollectionCell in collectionView.visibleCells { cell.pageInsets = insets }
     }
 
     /// One page is exactly the frame (fill, no spacing, no insets): UIKit's own paging.
@@ -2501,6 +2519,7 @@ extension CCollectionView: UICollectionViewDataSource {
         }
         cell.selfSizesWidth = cellsSelfSizeWidth(inSection: indexPath.section)
         cell.heightFollowsContent = cellHeightFollowsContent(inSection: indexPath.section)
+        cell.pageInsets = pageInsets
         cell.flowSizing = isFlow
             ? CCollectionCell.FlowSizing(
                 lineWidth: { [weak self] in self?.flowLineWidth() },
@@ -2820,6 +2839,8 @@ extension CCollectionView: UICollectionViewDelegate {
     ) {
         // A `native` component in the cell may now be on screen.
         NativeVisibility.invalidate()
+        // Prepared before the safe area last changed.
+        if let cell = cell as? CCollectionCell { cell.pageInsets = pageInsets }
         // `repeat` loops in a cell scrolled (back) into view run again (animations.md).
         RepeatLoopRestart.restart(in: cell.contentView)
         // A horizontal section's embedded scroller may be new (once per run loop).
@@ -3043,6 +3064,14 @@ final class App8CollectionView: UICollectionView {
     /// in a cell gets its size from the cell's layout, after its own pass.
     var onSizeChange: (() -> Void)?
     private var lastLayoutSize: CGSize = .zero
+
+    /// Called when the bars over the collection change.
+    var onSafeAreaChange: (() -> Void)?
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        onSafeAreaChange?()
+    }
 
     override func layoutSubviews() {
         defer {

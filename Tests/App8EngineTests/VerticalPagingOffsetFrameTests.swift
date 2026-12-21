@@ -298,6 +298,24 @@ final class VerticalPagingOffsetFrameTests: XCTestCase {
         }
     }
 
+    /// Bars that come or go later move the content of the page on screen.
+    func testPageContentFollowsBarsThatChange() throws {
+        let host = try host(top: #"{ "type": "top", "target": "superview" }"#,
+                            bottom: #"{ "type": "bottom", "target": "superview" }"#,
+                            safeArea: UIEdgeInsets(top: 50, left: 0, bottom: 83, right: 0),
+                            lateSafeArea: true,
+                            template: { $0.replacingOccurrences(of: #"{ "type": "centerY", "target": "superview" }"#,
+                                                                with: #"{ "type": "bottom", "target": "safeArea", "constant": -20 }"#) })
+        for bar in [83, 120, 0] as [CGFloat] {
+            host.controller.additionalSafeAreaInsets.bottom = bar
+            settle(host.controller)
+            let cell = try XCTUnwrap(host.pager.visibleCells.first)
+            let label = try XCTUnwrap(labels(in: cell).first)
+            XCTAssertEqual(label.convert(label.bounds, to: cell).maxY,
+                           cell.bounds.height - host.controller.view.safeAreaInsets.bottom - 20, accuracy: 0.5, "bar \(bar)")
+        }
+    }
+
     private func labels(in view: UIView) -> [UILabel] {
         if let label = view as? UILabel { return [label] }
         return view.subviews.flatMap { labels(in: $0) }

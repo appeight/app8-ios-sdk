@@ -22,6 +22,17 @@ final class CCollectionCell: UICollectionViewCell {
     /// view (collections.md, "Nested Collections"). Set before `configure`.
     var heightFollowsContent = false
 
+    /// A page of a full-page list: the safe area it has at rest. Set before
+    /// `configure`; nil in every other cell.
+    var pageInsets: UIEdgeInsets? {
+        didSet {
+            guard oldValue != pageInsets, let insets = pageInsets ?? (oldValue == nil ? nil : .zero) else { return }
+            pageSafeArea.insets = insets
+        }
+    }
+    /// The page's safe area as a layout guide of the content view.
+    private(set) lazy var pageSafeArea = PageSafeArea(in: contentView)
+
     /// `flow` collections: the cell hugs its content's width and height,
     /// its width capped at the line width (collections.md, "Flow").
     struct FlowSizing {

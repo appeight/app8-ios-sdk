@@ -686,12 +686,18 @@ class App8BaseView<Content: DSL.Model.Component.EntityContent>: UIView, App8Base
     private func resolveLayoutGuide(_ target: DSL.Model.Layout.Constraint.Target, in container: UIView) -> UILayoutGuide? {
         switch target {
         case .safeArea(nil):
-            return container.safeAreaLayoutGuide
+            return safeAreaGuide(of: container)
         case .safeArea(.some(let siblingId)):
-            return resolveSibling(siblingId, in: container)?.safeAreaLayoutGuide
+            return resolveSibling(siblingId, in: container).map(safeAreaGuide(of:))
         default:
             return nil
         }
+    }
+
+    /// UIKit's guide, except inside a full-screen page of a vertical list:
+    /// there the safe area is the page's at rest (`PageSafeArea`).
+    private func safeAreaGuide(of view: UIView) -> UILayoutGuide {
+        PageSafeArea.guide(for: view) ?? view.safeAreaLayoutGuide
     }
 
     private func makeRelationToGuide(
