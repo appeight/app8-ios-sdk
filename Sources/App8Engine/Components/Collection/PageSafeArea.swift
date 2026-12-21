@@ -48,7 +48,8 @@ final class PageSafeArea {
         view.addLayoutGuide(part)
         let edges = [part.topAnchor.constraint(equalTo: view.topAnchor), part.leftAnchor.constraint(equalTo: view.leftAnchor),
                      part.bottomAnchor.constraint(equalTo: view.bottomAnchor), part.rightAnchor.constraint(equalTo: view.rightAnchor)]
-        for c in edges { c.priority = .init(999) }
+        // Below the page's own: the part gives way to the page's insets, never the reverse.
+        for c in edges { c.priority = .init(998) }
         NSLayoutConstraint.activate(edges + [
             part.topAnchor.constraint(greaterThanOrEqualTo: page.topAnchor), part.leftAnchor.constraint(greaterThanOrEqualTo: page.leftAnchor),
             part.bottomAnchor.constraint(lessThanOrEqualTo: page.bottomAnchor), part.rightAnchor.constraint(lessThanOrEqualTo: page.rightAnchor)])
